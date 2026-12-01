@@ -39,8 +39,8 @@ func TestResolveAntigravityRequestBaseURL_EnvRelayEnforcement(t *testing.T) {
 			"https://daily-cloudcode-pa.sandbox.googleapis.com",
 		} {
 			auth := &cliproxyauth.Auth{
-				ID:       "a3",
-				Metadata: map[string]any{"base_url": raw},
+				ID:         "a3",
+				Attributes: map[string]string{"base_url": raw},
 			}
 			if got := resolveAntigravityRequestBaseURL(auth); got != "http://127.0.0.1:28100" {
 				t.Fatalf("raw=%q: expected forced relay, got %q", raw, got)
@@ -51,8 +51,8 @@ func TestResolveAntigravityRequestBaseURL_EnvRelayEnforcement(t *testing.T) {
 	t.Run("explicit non-official custom relay is preserved", func(t *testing.T) {
 		t.Setenv(antigravityauth.EnvDailyAPIEndpoint, "http://127.0.0.1:28100")
 		auth := &cliproxyauth.Auth{
-			ID:       "a4",
-			Metadata: map[string]any{"base_url": "http://127.0.0.1:29999/"},
+			ID:         "a4",
+			Attributes: map[string]string{"base_url": "http://127.0.0.1:29999/"},
 		}
 		if got := resolveAntigravityRequestBaseURL(auth); got != "http://127.0.0.1:29999" {
 			t.Fatalf("expected custom relay preserved, got %q", got)
