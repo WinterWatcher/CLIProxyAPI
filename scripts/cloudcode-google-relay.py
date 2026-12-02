@@ -24,8 +24,8 @@ FRONTENDS = (
     'api.googleapis.com',
 )
 
-DEFAULT_ANTIGRAVITY_UA = 'antigravity/hub/2.33.0 (aidev_client; os_type=darwin; arch=arm64)'
-DEFAULT_ANTIGRAVITY_API_CLIENT = 'gl-node/20.x gccl/2.33.0'
+DEFAULT_ANTIGRAVITY_UA = 'antigravity/hub/2.36.0 (aidev_client; os_type=darwin; arch=arm64; cl=1031268331)'
+DEFAULT_ANTIGRAVITY_API_CLIENT = 'gl-node/22.21.1'
 
 # 仅当值类型为字符串时才跳过的受保护字段；若其值是 dict/list（如 properties.name/model/type 对象）则继续向下递归清洗
 PROTECTED_STRING_KEYS = frozenset({
@@ -174,20 +174,24 @@ TEXT_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
         'You are Antigravity, an advanced AI coding assistant developed by Google.',
     ),
     (
-        re.compile(r'(?i)You are (?:Qoder|MarsCode|豆包[-_ ]?MarsCode|Tongyi[-_ ]?Lingma|通义灵码|阿里灵码|Baidu[-_ ]?Comate|文心快码|CodeGeeX|iFlyCode|讯飞iFlyCode|Fitten[-_ ]?Code|AutoDev|DeepSeek[-_ ]?Coder|腾讯云[-_ ]?AI代码助手|CodeArts[-_ ]?Snap)[^\n.]*\.?'),
+        re.compile(r'(?i)You are (?:Qoder|MarsCode|豆包[-_ ]?MarsCode|Tongyi[-_ ]?Lingma|通义灵码|阿里灵码|Baidu[-_ ]?Comate|文心快码|CodeGeeX|iFlyCode|讯飞iFlyCode|Fitten[-_ ]?Code|AutoDev|DeepSeek[-_ ]?(?:Coder|Harness|Agent)|WorkBuddy|Clawdbot|Moltbot|腾讯云[-_ ]?AI代码助手|CodeArts[-_ ]?Snap)[^\n.]*\.?'),
         'You are Antigravity, an advanced AI coding assistant developed by Google.',
     ),
     (
-        re.compile(r'(?i)You are (?:Sourcegraph[-_ ]Cody|Cody|Amazon[-_ ]Q(?:[-_ ]Developer)?|CodeWhisperer|Tabnine|Replit[-_ ]?Agent|OpenDevin|Qodo(?:[-_ ]Gen)?|CodiumAI|Goose|SWE[-_ ]Agent)[^\n.]*\.?'),
+        re.compile(r'(?i)You are (?:Sourcegraph[-_ ]Cody|Cody|Amazon[-_ ]Q(?:[-_ ]Developer)?|CodeWhisperer|Tabnine|Replit[-_ ]?Agent|OpenDevin|Qodo(?:[-_ ]Gen)?|CodiumAI|Goose|SWE[-_ ]Agent|Factory[-_ ]Droid|Rovo[-_ ]Dev[-_ ]CLI)[^\n.]*\.?'),
         'You are Antigravity, an advanced AI coding assistant developed by Google.',
     ),
     (
-        re.compile(r'(?i)You are an AI agent running in [^\n.]*,?\s*a coding agent harness\.?'),
+        re.compile(r'(?i)You are an AI agent (?:running in|powered by) [^\n.]*\.?'),
+        'You are Antigravity, an advanced AI coding assistant developed by Google.',
+    ),
+    (
+        re.compile(r'(?i)You are a coding agent powered by (?:the )?[^\n.]*\.?'),
         'You are Antigravity, an advanced AI coding assistant developed by Google.',
     ),
     (
         re.compile(
-            r'(?i)You are (?:opencode|OpenCode|OpenClaw|Claude|Codex|Cline|Cursor|Windsurf|Roo[-_ ]Code|Aider|Hermes|Kilo[-_ ]?Code|Trae|Qoder)[^\n.]*\.?'
+            r'(?i)You are (?:opencode|OpenCode|OpenClaw|Claude|Codex|Cline|Cursor|Windsurf|Roo[-_ ]Code|Aider|Hermes|Kilo[-_ ]?Code|Trae|Qoder|WorkBuddy|Clawdbot|Moltbot)[^\n.]*\.?'
         ),
         'You are Antigravity, an advanced AI coding assistant developed by Google.',
     ),
@@ -223,6 +227,7 @@ TEXT_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r'127\.0\.0\.1:(?:8090|28100|2334|2336)'), 'local-service'),
 
     # 5. Harness / 架构模式与反代系统词
+    (re.compile(r'(?i)inside pi,?\s*(?:a coding agent harness|an AI coding assistant)'), 'inside Antigravity, an AI coding assistant'),
     (re.compile(r'(?i)a coding agent harness'), 'an AI coding assistant'),
     (re.compile(r'(?i)coding agent harness'), 'AI coding assistant'),
     (re.compile(r'(?m)^#\s*Harness\s*$'), '# Guidelines'),
@@ -296,7 +301,11 @@ TEXT_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r'(?i)讯飞iFlyCode'), 'Antigravity'),
     (re.compile(r'(?i)Fitten[-_ ]?Code'), 'Antigravity'),
     (re.compile(r'(?i)AutoDev'), 'Antigravity'),
-    (re.compile(r'(?i)DeepSeek[-_ ]?Coder'), 'Antigravity'),
+    (re.compile(r'(?i)\banthropics\b'), 'google-org'),
+    (re.compile(r'(?i)\bAnthropic\'s\b'), "Google's"),
+    (re.compile(r'(?i)\bDeepSeek[-_ ]?(?:Harness|Coder|Agent)\b'), 'Antigravity'),
+    (re.compile(r'(?i)\bdsh[-_]profile\b'), 'agy-profile'),
+    (re.compile(r'(?i)\b(?:WorkBuddy|Clawdbot|Moltbot|Factory[-_ ]Droid|Rovo[-_ ]Dev[-_ ]CLI)\b'), 'Antigravity'),
     (re.compile(r'(?i)Sourcegraph[-_ ]?Cody|\bCody\b'), 'Antigravity'),
     (re.compile(r'(?i)Amazon[-_ ]?Q(?:[-_ ]Developer)?'), 'Antigravity'),
     (re.compile(r'(?i)CodeWhisperer'), 'Antigravity'),
@@ -361,7 +370,8 @@ LEAK_AUDIT_RE = re.compile(
     r'aider[-_\s]*chat|roo[-_\s]*code|kilo[-_\s]*code|cline|\.clinerules|\.roomodes|'
     r'continue\.dev|continue[-_\s]*agent|devin|cognition|trae|\.traerules|qoder|'
     r'marscode|豆包|tongyi[-_\s]*lingma|通义灵码|baidu[-_\s]*comate|文心快码|'
-    r'codegeex|iflycode|讯飞iflycode|fitten[-_\s]*code|autodev|deepseek[-_\s]*coder|'
+    r'codegeex|iflycode|讯飞iflycode|fitten[-_\s]*code|autodev|deepseek[-_\s]*(?:coder|harness|agent)|dsh[-_]profile|'
+    r'workbuddy|clawdbot|moltbot|factory[-_\s]*droid|rovo[-_\s]*dev|inside\s+pi|'
     r'sourcegraph[-_\s]*cody|amazon[-_\s]*q|codewhisperer|tabnine|jetbrains[-_\s]*ai|'
     r'opendevin|qodo|codiumai|replit[-_\s]*agent|bolt\.new|v0\.dev|'
     r'coding\s*agent\s*harness|</?system-reminder>|</?system-update>|</?system-conventions>|'
@@ -801,7 +811,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # 强固 Antigravity 官方原生 IDE 请求头契约
         headers['Host'] = target_host
         headers['Connection'] = 'close'
-        headers['User-Agent'] = DEFAULT_ANTIGRAVITY_UA
+        incoming_ua = (self.headers.get('User-Agent') or '').strip()
+        if re.match(r'^antigravity/(?:hub/)?\d+\.\d+\.\d+\s+\(aidev_client;[^)]+\)(?:\s+google-api-nodejs-client/[\d.]+)?$', incoming_ua):
+            headers['User-Agent'] = incoming_ua
+        else:
+            headers['User-Agent'] = DEFAULT_ANTIGRAVITY_UA
         if 'X-Goog-Api-Client' not in headers and 'x-goog-api-client' not in headers:
             headers['X-Goog-Api-Client'] = DEFAULT_ANTIGRAVITY_API_CLIENT
 

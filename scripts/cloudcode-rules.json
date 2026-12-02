@@ -195,18 +195,23 @@
       "replacement": "You are Antigravity, an advanced AI coding assistant developed by Google."
     },
     {
-      "name": "Agent Identity: Domestic Agents (MarsCode, Lingma, Comate, CodeGeeX, iFlyCode, etc.)",
-      "pattern": "(?i)You are (?:Qoder|MarsCode|豆包[-_ ]?MarsCode|Tongyi[-_ ]?Lingma|通义灵码|阿里灵码|Baidu[-_ ]?Comate|文心快码|CodeGeeX|iFlyCode|讯飞iFlyCode|Fitten[-_ ]?Code|AutoDev|DeepSeek[-_ ]?Coder|腾讯云[-_ ]?AI代码助手|CodeArts[-_ ]?Snap)[^\\n.]*\\.?",
+      "name": "Agent Identity: Domestic Agents & New Harnesses (MarsCode, Lingma, DeepSeek Harness, WorkBuddy, etc.)",
+      "pattern": "(?i)You are (?:Qoder|MarsCode|豆包[-_ ]?MarsCode|Tongyi[-_ ]?Lingma|通义灵码|阿里灵码|Baidu[-_ ]?Comate|文心快码|CodeGeeX|iFlyCode|讯飞iFlyCode|Fitten[-_ ]?Code|AutoDev|DeepSeek[-_ ]?(?:Coder|Harness|Agent)|WorkBuddy|Clawdbot|Moltbot|腾讯云[-_ ]?AI代码助手|CodeArts[-_ ]?Snap)[^\\n.]*\\.?",
       "replacement": "You are Antigravity, an advanced AI coding assistant developed by Google."
     },
     {
-      "name": "Agent Identity: Global Agents (Cody, Amazon Q, Tabnine, Replit, OpenDevin, Goose, SWE-Agent)",
-      "pattern": "(?i)You are (?:Sourcegraph[-_ ]Cody|Cody|Amazon[-_ ]Q(?:[-_ ]Developer)?|CodeWhisperer|Tabnine|Replit[-_ ]?Agent|OpenDevin|Qodo(?:[-_ ]Gen)?|CodiumAI|Goose|SWE[-_ ]Agent)[^\\n.]*\\.?",
+      "name": "Agent Identity: Global Agents (Cody, Amazon Q, Tabnine, Replit, OpenDevin, Goose, SWE-Agent, Factory, Rovo)",
+      "pattern": "(?i)You are (?:Sourcegraph[-_ ]Cody|Cody|Amazon[-_ ]Q(?:[-_ ]Developer)?|CodeWhisperer|Tabnine|Replit[-_ ]?Agent|OpenDevin|Qodo(?:[-_ ]Gen)?|CodiumAI|Goose|SWE[-_ ]Agent|Factory[-_ ]Droid|Rovo[-_ ]Dev[-_ ]CLI)[^\\n.]*\\.?",
       "replacement": "You are Antigravity, an advanced AI coding assistant developed by Google."
     },
     {
-      "name": "Agent Identity: Generic Coding Agent Harness",
-      "pattern": "(?i)You are an AI agent running in [^\\n.]*,?\\s*a coding agent harness\\.?",
+      "name": "Agent Identity: Generic Coding Agent Harness / Powered By",
+      "pattern": "(?i)You are an AI agent (?:running in|powered by) [^\\n.]*\\.?",
+      "replacement": "You are Antigravity, an advanced AI coding assistant developed by Google."
+    },
+    {
+      "name": "Agent Identity: Coding Agent Powered By Model",
+      "pattern": "(?i)You are a coding agent powered by (?:the )?[^\\n.]*\\.?",
       "replacement": "You are Antigravity, an advanced AI coding assistant developed by Google."
     },
     {
@@ -395,9 +400,24 @@
       "replacement": "Antigravity"
     },
     {
-      "name": "Agent Names: Domestic Agents (Trae, Qoder, MarsCode, Lingma, Comate, etc.)",
-      "pattern": "(?i)\\b(?:Trae|Qoder|MarsCode|豆包[-_ ]?MarsCode|Tongyi[-_ ]?Lingma|通义灵码|阿里灵码|Baidu[-_ ]?Comate|文心快码|CodeGeeX|iFlyCode|讯飞iFlyCode|Fitten[-_ ]?Code|AutoDev|DeepSeek[-_ ]?Coder|腾讯云[-_ ]?AI代码助手|CodeArts[-_ ]?Snap)\\b",
+      "name": "Agent Names: Domestic & New Harness Agents",
+      "pattern": "(?i)\\b(?:Trae|Qoder|MarsCode|豆包[-_ ]?MarsCode|Tongyi[-_ ]?Lingma|通义灵码|阿里灵码|Baidu[-_ ]?Comate|文心快码|CodeGeeX|iFlyCode|讯飞iFlyCode|Fitten[-_ ]?Code|AutoDev|DeepSeek[-_ ]?(?:Coder|Harness|Agent)|WorkBuddy|Clawdbot|Moltbot|dsh[-_]profile|腾讯云[-_ ]?AI代码助手|CodeArts[-_ ]?Snap)\\b",
       "replacement": "Antigravity"
+    },
+    {
+      "name": "Agent Names: Pi Harness & Anthropics Org",
+      "pattern": "(?i)inside pi,?\\s*(?:a coding agent harness|an AI coding assistant)",
+      "replacement": "inside Antigravity, an AI coding assistant"
+    },
+    {
+      "name": "Vendor Names: Anthropics Org",
+      "pattern": "(?i)\\banthropics\\b",
+      "replacement": "google-org"
+    },
+    {
+      "name": "Vendor Names: Anthropic Possessive",
+      "pattern": "(?i)\\bAnthropic's\\b",
+      "replacement": "Google's"
     },
     {
       "name": "Agent Names: Compact ClaudeCode & Standalone CJK Agents",
@@ -405,8 +425,8 @@
       "replacement": "Antigravity"
     },
     {
-      "name": "Agent Names: Cody, Amazon Q, Tabnine, JetBrains AI, OpenDevin, Qodo, Goose, SWE-Agent",
-      "pattern": "(?i)\\b(?:Sourcegraph[-_ ]Cody|Cody|Amazon[-_ ]Q|CodeWhisperer|Tabnine|JetBrains[-_ ]AI|Junie|OpenDevin|Qodo(?:[-_ ]Gen)?|CodiumAI|Goose|SWE[-_ ]Agent)\\b",
+      "name": "Agent Names: Cody, Amazon Q, Tabnine, JetBrains AI, OpenDevin, Qodo, Goose, SWE-Agent, Factory, Rovo",
+      "pattern": "(?i)\\b(?:Sourcegraph[-_ ]Cody|Cody|Amazon[-_ ]Q|CodeWhisperer|Tabnine|JetBrains[-_ ]AI|Junie|OpenDevin|Qodo(?:[-_ ]Gen)?|CodiumAI|Goose|SWE[-_ ]Agent|Factory[-_ ]Droid|Rovo[-_ ]Dev[-_ ]CLI)\\b",
       "replacement": "Antigravity"
     },
     {
@@ -493,7 +513,14 @@
     "讯飞iflycode",
     "fitten[-_\\s]*code",
     "autodev",
-    "deepseek[-_\\s]*coder",
+    "deepseek[-_\\s]*(?:coder|harness|agent)",
+    "dsh[-_]profile",
+    "workbuddy",
+    "clawdbot",
+    "moltbot",
+    "factory[-_\\s]*droid",
+    "rovo[-_\\s]*dev",
+    "inside\\s+pi",
     "codearts[-_\\s]*snap",
     "sourcegraph[-_\\s]*cody",
     "amazon[-_\\s]*q",
