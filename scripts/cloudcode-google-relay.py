@@ -6,6 +6,7 @@ native Antigravity traffic without corrupting model IDs, signatures, or JSON syn
 Account safety is the absolute priority: all foreign agent signatures are stripped,
 headers are strictly whitelisted, and payloads are normalized to native Antigravity specs.
 """
+import hashlib
 import http.client
 import http.server
 import json
@@ -653,6 +654,43 @@ def sanitize_foreign_parameters(payload_obj: dict) -> int:
     return removed
 
 
+# 未知 Agent 身份探针：规则表只能覆盖“已知名字”，对将来出现的新 Agent 无能为力。
+# 这里不拦截、不改写，只把清洗后仍残留的“身份句式”记一条 WARNING（按片段去重），
+# 由 server-sentinel 在 5 分钟内转成飞书告警，让新特征能在被上游风控之前被人发现并补进规则。
+IDENTITY_PROBE_RE = re.compile(
+    r"(?:\bYou are (?!Antigravity\b)[A-Z][^\n.]{0,100})"
+    r"|(?:(?i:\b(?:powered|built|created|developed|made) by|running (?:in|inside|via|on|through)|built (?:on|with))\s+)"
+    r"(?!(?i:Google|Antigravity)\b)[^\n.,;]{2,60}"
+)
+_IDENTITY_PROBE_SEEN: set[str] = set()
+
+
+def probe_identity(payload_obj: Any) -> None:
+    """只扫描 systemInstruction 与首条 contents（长提示词会被 prompt-bridge 挪到这里），避免对正文内容产生噪音。"""
+    try:
+        req = payload_obj.get('request') if isinstance(payload_obj, dict) else None
+        if not isinstance(req, dict):
+            return
+        texts: list[str] = []
+        _collect_audit_strings(req.get('systemInstruction'), texts)
+        contents = req.get('contents')
+        if isinstance(contents, list) and contents:
+            _collect_audit_strings(contents[0], texts)
+        for text in texts:
+            for m in IDENTITY_PROBE_RE.finditer(text):
+                fragment = m.group(0).strip()[:120]
+                key = hashlib.sha1(fragment.encode('utf-8', 'ignore')).hexdigest()[:12]
+                if key in _IDENTITY_PROBE_SEEN:
+                    continue
+                if len(_IDENTITY_PROBE_SEEN) > 500:
+                    _IDENTITY_PROBE_SEEN.clear()
+                _IDENTITY_PROBE_SEEN.add(key)
+                logging.warning('identity_probe fragment=%r', fragment)
+    except Exception:
+        # NOTE: 探针只做观测，任何异常都不能影响主链路
+        pass
+
+
 def sanitize_payload(data: bytes) -> tuple[bytes, int]:
     """对发往 Google 上游的请求载荷执行 JSON 结构感知脱敏、参数规范化、自愈擦除与出境审计。"""
     if not data:
@@ -661,6 +699,7 @@ def sanitize_payload(data: bytes) -> tuple[bytes, int]:
     try:
         parsed = json.loads(data.decode('utf-8'))
         cleaned = _sanitize_json_node(parsed)
+        probe_identity(cleaned)
         tools_cleaned = sanitize_antigravity_tools(cleaned)
         params_cleaned = sanitize_foreign_parameters(cleaned)
         if tools_cleaned > 0 or params_cleaned > 0:

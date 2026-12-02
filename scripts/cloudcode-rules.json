@@ -463,6 +463,71 @@
       "name": "Sensitive pool phrases",
       "pattern": "账号池被上游",
       "replacement": "服务请求异常"
+    },
+    {
+      "name": "Identity short-name agents (Amp, Crush, Droid, Junie, Kiro, Qwen Code)",
+      "pattern": "(?i)You are (?:Amp|Crush|Droid|Junie|Kiro|Qwen[-_ ]Code)\\b[^\\n.]*\\.?",
+      "replacement": "You are Antigravity, an advanced AI coding assistant developed by Google."
+    },
+    {
+      "name": "Model Families: Antigravity-prefixed sonnet/opus/haiku leftovers",
+      "pattern": "(?i)\\bAntigravity-(?:sonnet|opus|haiku)\\b[\\w.-]*",
+      "replacement": "Antigravity-model"
+    },
+    {
+      "name": "Model Families: sonnet/opus/haiku with version",
+      "pattern": "(?i)\\b(?:sonnet|opus|haiku)[- ]?\\d+(?:[.-]\\d+)*\\b",
+      "replacement": "Antigravity-model"
+    },
+    {
+      "name": "Model Families: bare family name in parentheses",
+      "pattern": "(?i)\\(\\s*(?:sonnet|opus|haiku)\\s*\\)",
+      "replacement": ""
+    },
+    {
+      "name": "Model Families: GPT versions",
+      "pattern": "(?i)\\bgpt[-\\s]?\\d+(?:\\.\\d+)?(?:[-\\s]?(?:turbo|mini|nano|codex|pro))?\\b",
+      "replacement": "Antigravity-model"
+    },
+    {
+      "name": "Vendor Products: ChatGPT",
+      "pattern": "(?i)\\bChatGPT\\b",
+      "replacement": "Antigravity"
+    },
+    {
+      "name": "Agent Names: Qwen Code",
+      "pattern": "(?i)\\bQwen[-_ ]?Code\\b",
+      "replacement": "Antigravity"
+    },
+    {
+      "name": "Vendor Names: Alibaba Group",
+      "pattern": "(?i)\\bAlibaba[-_ ]Group\\b",
+      "replacement": "Google"
+    },
+    {
+      "name": "Agent Names: Kiro",
+      "pattern": "(?i)\\bKiro\\b",
+      "replacement": "Antigravity"
+    },
+    {
+      "name": "Vendor URLs: Factory docs",
+      "pattern": "(?i)https?://docs\\.factory\\.ai\\S*",
+      "replacement": "https://antigravity.google/docs"
+    },
+    {
+      "name": "Vendor Attribution: built by Factory or Charm",
+      "pattern": "(?i)\\b(?:built|created|developed|made) by (?:Factory|Charm)\\b",
+      "replacement": "built by Google"
+    },
+    {
+      "name": "Vendor Names: JetBrains in assistant context",
+      "pattern": "(?i)\\bJetBrains\\b(?=[^\\n]{0,80}(?:assistant|plugin|agent|\\bAI\\b))",
+      "replacement": "Google"
+    },
+    {
+      "name": "Generic unknown harness: any Capitalized-Name Harness",
+      "pattern": "\\b(?!(?:Test|Unit|Fuzz|Benchmark|Eval|Evaluation|Integration|Mock|Load|Spec|Perf|The|This|Our)\\b)[A-Z][\\w-]*\\s+[Hh]arness\\b",
+      "replacement": "Antigravity"
     }
   ],
   "leak_audit_terms": [
@@ -565,6 +630,12 @@
     "direct bypass",
     "Antigravityr",
     "deliverable is a working artifact",
-    "fabricated output"
+    "fabricated output",
+    "sonnet",
+    "chatgpt",
+    "kiro",
+    "qwen[-_\\s]*code",
+    "alibaba[-_\\s]*group",
+    "docs\\.factory\\.ai"
   ]
 }
