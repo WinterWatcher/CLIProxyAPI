@@ -14,7 +14,7 @@ import (
 )
 
 func init() {
-	coreusage.RegisterPlugin(&usageQueuePlugin{})
+	coreusage.DefaultManager().SetQueueSink(&usageQueuePlugin{})
 }
 
 type usageQueuePlugin struct{}
@@ -28,7 +28,7 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		selectionID = coreusage.SelectionIDFromContext(ctx)
 	}
 	// Home scheduler completion feedback is needed even when local statistics are disabled.
-	if !Enabled() || (!UsageStatisticsEnabled() && (selectionID == "" || record.HomeSelection == nil)) {
+	if !Enabled() || (!record.Fail.StateOnly && !UsageStatisticsEnabled() && (selectionID == "" || record.HomeSelection == nil)) {
 		return
 	}
 
@@ -214,6 +214,7 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		ToolUsageDetails:      usageDetail.ToolUsageDetails.Clone(),
 		Iterations:            usageDetail.IterationSlice(),
 		CostDetails:           usageDetail.CostDetails.Clone(),
+		Measurements:          usageDetail.MeasurementSlice(),
 		Capability:            record.Capability,
 		BillingUnit:           record.BillingUnit,
 		Quantity:              record.Quantity,
@@ -221,6 +222,10 @@ func (p *usageQueuePlugin) HandleUsage(ctx context.Context, record coreusage.Rec
 		OutputQuantity:        record.OutputQuantity,
 	})
 	if err != nil {
+		return
+	}
+	if record.Fail.StateOnly {
+		EnqueueForHome(payload)
 		return
 	}
 	Enqueue(payload)
@@ -268,6 +273,7 @@ type queuedUsageDetail struct {
 	ToolUsageDetails      *coreusage.ToolUsageDetails `json:"tool_usage_details,omitempty"`
 	Iterations            []coreusage.IterationUsage  `json:"iterations,omitempty"`
 	CostDetails           *coreusage.CostDetails      `json:"cost_details,omitempty"`
+	Measurements          []coreusage.Measurement     `json:"measurements,omitempty"`
 	Capability            string                      `json:"capability,omitempty"`
 	BillingUnit           string                      `json:"billing_unit,omitempty"`
 	Quantity              float64                     `json:"quantity,omitempty"`
@@ -276,27 +282,27 @@ type queuedUsageDetail struct {
 }
 
 type requestDetail struct {
-	Timestamp        time.Time   `json:"timestamp"`
-	LatencyMs        int64       `json:"latency_ms"`
-	TTFTMs           int64       `json:"ttft_ms"`
-	Source           string      `json:"source"`
-	AuthIndex        string      `json:"auth_index"`
-	AccessTokenHash  string      `json:"access_token_sha256,omitempty"`
-	ClientIP         string      `json:"client_ip"`
-	ResolvedClientIP string      `json:"resolved_client_ip"`
-	XForwardedFor    string      `json:"x_forwarded_for"`
-	UserAgent        string      `json:"user_agent"`
-	Tokens           tokenStats  `json:"tokens"`
-	Failed           bool        `json:"failed"`
-	Generate         bool        `json:"generate"`
-	Stream           bool        `json:"stream"`
-	Fail             failDetail  `json:"fail"`
-	ResponseHeaders  http.Header `json:"response_headers,omitempty"`
-	Capability       string      `json:"capability,omitempty"`
-	BillingUnit      string      `json:"billing_unit,omitempty"`
-	Quantity         float64     `json:"quantity,omitempty"`
-	InputQuantity    float64     `json:"input_quantity,omitempty"`
-	OutputQuantity   float64     `json:"output_quantity,omitempty"`
+	Timestamp        time.Time         `json:"timestamp"`
+	LatencyMs        int64             `json:"latency_ms"`
+	TTFTMs           int64             `json:"ttft_ms"`
+	Source           string            `json:"source"`
+	AuthIndex        string            `json:"auth_index"`
+	AccessTokenHash  string            `json:"access_token_sha256,omitempty"`
+	ClientIP         string            `json:"client_ip"`
+	ResolvedClientIP string            `json:"resolved_client_ip"`
+	XForwardedFor    string            `json:"x_forwarded_for"`
+	UserAgent        string            `json:"user_agent"`
+	Tokens           tokenStats        `json:"tokens"`
+	Failed           bool              `json:"failed"`
+	Generate         bool              `json:"generate"`
+	Stream           bool              `json:"stream"`
+	Fail             coreusage.Failure `json:"fail"`
+	ResponseHeaders  http.Header       `json:"response_headers,omitempty"`
+	Capability       string            `json:"capability,omitempty"`
+	BillingUnit      string            `json:"billing_unit,omitempty"`
+	Quantity         float64           `json:"quantity,omitempty"`
+	InputQuantity    float64           `json:"input_quantity,omitempty"`
+	OutputQuantity   float64           `json:"output_quantity,omitempty"`
 }
 
 type tokenStats struct {
@@ -327,21 +333,13 @@ type tokenStats struct {
 	TotalTokens              int64  `json:"total_tokens"`
 }
 
-type failDetail struct {
-	StatusCode int    `json:"status_code"`
-	Body       string `json:"body"`
-	Code       string `json:"code,omitempty"`
-}
-
-func resolveFail(ctx context.Context, record coreusage.Record, failed bool) failDetail {
-	fail := failDetail{
-		StatusCode: record.Fail.StatusCode,
-		Body:       strings.TrimSpace(record.Fail.Body),
-		Code:       strings.TrimSpace(record.Fail.Code),
-	}
+func resolveFail(ctx context.Context, record coreusage.Record, failed bool) coreusage.Failure {
 	if !failed {
-		return failDetail{StatusCode: 200}
+		return coreusage.Failure{StatusCode: 200}
 	}
+	fail := record.Fail
+	fail.Body = strings.TrimSpace(fail.Body)
+	fail.Code = strings.TrimSpace(fail.Code)
 	if fail.StatusCode <= 0 {
 		fail.StatusCode = internallogging.GetResponseStatus(ctx)
 	}
