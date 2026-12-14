@@ -51,6 +51,12 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/security-shield/canary", s.mgmt.PostSecurityShieldCanary)
 		mgmt.POST("/security-shield/diagnose", s.mgmt.PostSecurityShieldDiagnose)
 
+		mgmt.GET("/agy-security/overview", s.mgmt.GetAgySecurityOverview)
+		mgmt.PUT("/agy-security/binding", s.mgmt.PutAgySecurityBinding)
+		mgmt.POST("/agy-security/auto-assign", s.mgmt.PostAgySecurityAutoAssign)
+		mgmt.POST("/agy-security/probe", s.mgmt.PostAgySecurityProbe)
+		mgmt.PUT("/agy-security/settings", s.mgmt.PutAgySecuritySettings)
+
 		mgmt.GET("/debug", s.mgmt.GetDebug)
 		mgmt.PUT("/debug", s.mgmt.PutDebug)
 		mgmt.PATCH("/debug", s.mgmt.PutDebug)

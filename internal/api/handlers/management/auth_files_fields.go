@@ -361,6 +361,9 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 			return
 		}
 	}
+	if _, touchedProxy := req["proxy_url"]; touchedProxy {
+		syncAgyProxyMapFromAuth(updatedAuth)
+	}
 
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
