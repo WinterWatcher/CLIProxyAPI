@@ -746,6 +746,13 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if projectID := authProjectID(auth); projectID != "" {
 		entry["project_id"] = projectID
 	}
+	if auth.Metadata != nil {
+		if planType, ok := auth.Metadata["plan_type"].(string); ok && strings.TrimSpace(planType) != "" {
+			entry["plan_type"] = strings.TrimSpace(planType)
+		} else if tier, ok := auth.Metadata["tier"].(string); ok && strings.TrimSpace(tier) != "" {
+			entry["plan_type"] = strings.TrimSpace(tier)
+		}
+	}
 	if accountType, account := auth.AccountInfo(); accountType != "" || account != "" {
 		if accountType != "" {
 			entry["account_type"] = accountType
