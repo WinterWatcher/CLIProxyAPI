@@ -280,6 +280,13 @@ func (s *Server) setupRoutes() {
 	s.engine.GET("/callback", devinCallbackHandler)
 	s.engine.GET("/devin/callback", devinCallbackHandler)
 
+	// Antigravity client zero-proxy direct sync & status routes
+	s.engine.POST("/agy-sync/login", s.handleAgySyncLogin)
+	s.engine.GET("/agy-sync/status", s.handleAgySyncStatus)
+	s.engine.GET("/agy-sync/health", s.handleAgySyncHealth)
+	s.engine.POST("/agy-sync/slots/reload", s.handleAgySyncReloadSlots)
+	s.engine.POST("/agy-sync/slots/reset-cooldown", s.handleAgySyncResetCooldown)
+
 	// Management routes are registered lazily by registerManagementRoutes when a secret is configured.
 }
 

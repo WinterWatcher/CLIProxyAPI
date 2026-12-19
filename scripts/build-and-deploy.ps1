@@ -3,8 +3,18 @@
 param (
     [switch]$Deploy = $false,
     [string]$ServerHost = "111.229.196.126",
-    [string]$ServerKey = "C:\Users\Administrator\.ssh\111.229.196.126_id_ed25519"
+    [string]$ServerKey = "",
+    [string]$GoImage = "golang:1.26-bookworm"
 )
+
+if ([string]::IsNullOrWhiteSpace($ServerKey)) {
+    $DefaultKey = Join-Path $env:USERPROFILE ".ssh\id_ed25519_111_229_196_126"
+    if (Test-Path $DefaultKey) {
+        $ServerKey = $DefaultKey
+    } else {
+        $ServerKey = "C:\Users\Administrator\.ssh\111.229.196.126_id_ed25519"
+    }
+}
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -36,7 +46,7 @@ docker run --rm `
     -v go-pkg-cache:/go/pkg/mod `
     -v "${RepoRoot}:/app" `
     -w /app `
-    golang:1.26.11-bookworm `
+    $GoImage `
     go build -buildvcs=false `
     -ldflags="-s -w -X 'main.Version=$Version' -X 'main.Commit=$Commit' -X 'main.BuildDate=$BuildDate'" `
     -o /app/dist/cli-proxy-api ./cmd/server/

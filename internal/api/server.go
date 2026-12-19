@@ -112,6 +112,9 @@ type Server struct {
 
 	localPassword string
 
+	agyDirectOnce sync.Once
+	agyDirect     *agyDirectGateway
+
 	keepAliveEnabled   bool
 	keepAliveTimeout   time.Duration
 	keepAliveOnTimeout func()
@@ -274,6 +277,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// subscribe-config heartbeat connection is healthy.
 	engine.Use(s.homeHeartbeatMiddleware())
 	engine.Use(s.exampleAPIKeySafeModeMiddleware())
+	engine.Use(s.agyDirectTransparentMiddleware())
 
 	// Setup routes
 	s.setupRoutes()

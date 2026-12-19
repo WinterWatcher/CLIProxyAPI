@@ -1,0 +1,228 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
+)
+
+func setupAgyDirectTestServer(t *testing.T, validSK string) (*Server, *gin.Engine) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	tmpDir := t.TempDir()
+	authDir := filepath.Join(tmpDir, "auths")
+	home1 := filepath.Join(tmpDir, "home1")
+	if err := os.MkdirAll(authDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tokDir := filepath.Join(home1, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(tokDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	authMeta := map[string]any{
+		"disabled":  false,
+		"email":     "real-secret@gmail.com",
+		"home":      home1,
+		"label":     "agy-test-1",
+		"plan_type": "pro",
+		"proxy_url": "direct",
+		"type":      "agy",
+	}
+	rawMeta, _ := json.Marshal(authMeta)
+	if err := os.WriteFile(filepath.Join(authDir, "agy-test-1.json"), rawMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tokPayload := map[string]any{
+		"token": map[string]any{
+			"access_token":  "ya29.real-secret-access-token",
+			"refresh_token": "1//real-secret-refresh-token",
+			"expiry":        time.Now().Add(1 * time.Hour).Format(time.RFC3339),
+		},
+	}
+	rawTok, _ := json.Marshal(tokPayload)
+	if err := os.WriteFile(filepath.Join(tokDir, "antigravity-oauth-token-unified"), rawTok, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		AuthDir: authDir,
+	}
+	cfg.APIKeys = []string{validSK}
+
+	am := sdkaccess.NewManager()
+	srv := &Server{
+		cfg:           cfg,
+		accessManager: am,
+	}
+	srv.applyAccessConfig(nil, cfg)
+
+	eng := gin.New()
+	eng.Use(srv.agyDirectTransparentMiddleware())
+	eng.POST("/agy-sync/login", srv.handleAgySyncLogin)
+	eng.GET("/agy-sync/status", srv.handleAgySyncStatus)
+	eng.GET("/agy-sync/health", srv.handleAgySyncHealth)
+	return srv, eng
+}
+
+func TestAgyDirectGatewayLoginRefreshUserinfoAndRedaction(t *testing.T) {
+	const sk = "sk-test-direct-123456"
+	_, eng := setupAgyDirectTestServer(t, sk)
+
+	// 1. Unauthorized sk must fail
+	badReq := httptest.NewRequest(http.MethodPost, "/agy-sync/login", strings.NewReader(`{"sk":"sk-wrong"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	eng.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong sk, got %d", badRec.Code)
+	}
+
+	// 2. Valid sk login returns virtual profile and never leaks real Gmail/token
+	loginReq := httptest.NewRequest(http.MethodPost, "/agy-sync/login", bytes.NewBufferString(`{"sk":"`+sk+`"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	eng.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login, got %d: %s", loginRec.Code, loginRec.Body.String())
+	}
+	bodyStr := loginRec.Body.String()
+	if strings.Contains(bodyStr, "real-secret@gmail.com") || strings.Contains(bodyStr, "ya29.real-secret") || strings.Contains(bodyStr, "1//real-secret") {
+		t.Fatalf("login response leaked server account credential: %s", bodyStr)
+	}
+
+	var loginResp struct {
+		Status         string `json:"status"`
+		VirtualProfile struct {
+			Email        string `json:"email"`
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		} `json:"virtual_profile"`
+		Pool struct {
+			Total   int `json:"total"`
+			Healthy int `json:"healthy"`
+		} `json:"pool"`
+	}
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &loginResp); err != nil {
+		t.Fatal(err)
+	}
+	if loginResp.VirtualProfile.AccessToken != sk || !strings.HasPrefix(loginResp.VirtualProfile.RefreshToken, "srv_managed_") {
+		t.Fatalf("unexpected virtual profile: %+v", loginResp.VirtualProfile)
+	}
+	if loginResp.Pool.Total != 1 || loginResp.Pool.Healthy != 1 {
+		t.Fatalf("expected 1/1 healthy pool slot, got %+v", loginResp.Pool)
+	}
+
+	// 3. Managed refresh_token on oauth2.googleapis.com returns renewed sk
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", loginResp.VirtualProfile.RefreshToken)
+	refReq := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(form.Encode()))
+	refReq.Header.Set("X-Original-Host", "oauth2.googleapis.com")
+	refReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	refRec := httptest.NewRecorder()
+	eng.ServeHTTP(refRec, refReq)
+	if refRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on managed refresh, got %d: %s", refRec.Code, refRec.Body.String())
+	}
+	if !strings.Contains(refRec.Body.String(), sk) {
+		t.Fatalf("expected sk in refresh response, got %s", refRec.Body.String())
+	}
+	if !strings.Contains(refRec.Body.String(), `"id_token"`) || !strings.Contains(refRec.Body.String(), `"refresh_token"`) {
+		t.Fatalf("expected id_token and refresh_token in refresh response, got %s", refRec.Body.String())
+	}
+
+	// 4. Userinfo on openidconnect.googleapis.com returns virtual email
+	uiReq := httptest.NewRequest(http.MethodGet, "/v1/userinfo", nil)
+	uiReq.Header.Set("X-Original-Host", "openidconnect.googleapis.com")
+	uiReq.Header.Set("Authorization", "Bearer "+sk)
+	uiRec := httptest.NewRecorder()
+	eng.ServeHTTP(uiRec, uiReq)
+	if uiRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on userinfo, got %d", uiRec.Code)
+	}
+	if strings.Contains(uiRec.Body.String(), "real-secret@gmail.com") || !strings.Contains(uiRec.Body.String(), agyDirectVirtualEmail) {
+		t.Fatalf("unexpected userinfo body: %s", uiRec.Body.String())
+	}
+
+	// 5. Telemetry hosts return silent 200 {}
+	telReq := httptest.NewRequest(http.MethodPost, "/v1/log", strings.NewReader(`{}`))
+	telReq.Header.Set("X-Agy-Target-Host", "play.googleapis.com")
+	telReq.Header.Set("X-Original-Host", "agy-sync.local")
+	telRec := httptest.NewRecorder()
+	eng.ServeHTTP(telRec, telReq)
+	if telRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on telemetry host, got %d", telRec.Code)
+	}
+}
+
+func TestAgyDirectFailClosedChecks(t *testing.T) {
+	srvNoAuth := &Server{}
+	if srvNoAuth.validateAgyDirectSK(httptest.NewRequest(http.MethodGet, "/", nil).Context(), "sk-any") {
+		t.Fatalf("expected fail-closed false when accessManager is nil")
+	}
+
+	gw := newAgyDirectGateway()
+	if _, err := gw.httpClientForProxy("not-a-valid-proxy"); err == nil {
+		t.Fatalf("expected error for invalid proxy_url to prevent direct egress")
+	}
+	if client, err := gw.httpClientForProxy("direct"); err != nil || client == nil {
+		t.Fatalf("expected direct proxy_url to succeed, got client=%v err=%v", client, err)
+	}
+}
+
+func TestAgyDirectSlotReloadAndCooldownReset(t *testing.T) {
+	const sk = "sk-test-slot-ctrl"
+	srv, eng := setupAgyDirectTestServer(t, sk)
+	eng.POST("/agy-sync/slots/reload", srv.handleAgySyncReloadSlots)
+	eng.POST("/agy-sync/slots/reset-cooldown", srv.handleAgySyncResetCooldown)
+
+	// Proxied caller without SK must be rejected even if RemoteAddr is loopback.
+	badReq := httptest.NewRequest(http.MethodPost, "/agy-sync/slots/reload", nil)
+	badReq.RemoteAddr = "127.0.0.1:54321"
+	badReq.Header.Set("X-Real-IP", "203.0.113.10")
+	badRec := httptest.NewRecorder()
+	eng.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for proxied request without sk, got %d", badRec.Code)
+	}
+
+	// Reload with valid SK succeeds and populates slots.
+	reloadReq := httptest.NewRequest(http.MethodPost, "/agy-sync/slots/reload", nil)
+	reloadReq.Header.Set("Authorization", "Bearer "+sk)
+	reloadRec := httptest.NewRecorder()
+	eng.ServeHTTP(reloadRec, reloadReq)
+	if reloadRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reload, got %d: %s", reloadRec.Code, reloadRec.Body.String())
+	}
+
+	gw := srv.ensureAgyDirectGateway()
+	gw.mu.Lock()
+	gw.slots[0].CooldownUntil = time.Now().Add(90 * time.Second)
+	gw.mu.Unlock()
+
+	resetReq := httptest.NewRequest(http.MethodPost, "/agy-sync/slots/reset-cooldown", strings.NewReader(`{"slot":"slot-01"}`))
+	resetReq.Header.Set("Authorization", "Bearer "+sk)
+	resetReq.Header.Set("Content-Type", "application/json")
+	resetRec := httptest.NewRecorder()
+	eng.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reset-cooldown, got %d: %s", resetRec.Code, resetRec.Body.String())
+	}
+	if !strings.Contains(resetRec.Body.String(), `"reset_count":1`) || !strings.Contains(resetRec.Body.String(), `"healthy":1`) {
+		t.Fatalf("expected reset_count=1 and healthy=1, got %s", resetRec.Body.String())
+	}
+}
