@@ -219,6 +219,9 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/cost-policies/revoke", s.mgmt.PostCostPoliciesRevoke)
 		mgmt.GET("/cost-policies/audit", s.mgmt.GetCostPoliciesAudit)
 	}
+	if s.pluginHost != nil {
+		s.pluginHost.UpdateReservedManagementRoutes(s.registeredManagementRouteKeys())
+	}
 }
 
 func (s *Server) managementAvailabilityMiddleware() gin.HandlerFunc {
