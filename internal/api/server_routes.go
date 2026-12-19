@@ -284,6 +284,8 @@ func (s *Server) setupRoutes() {
 
 	// Antigravity client zero-proxy direct sync & status routes
 	s.engine.POST("/agy-sync/login", s.handleAgySyncLogin)
+	s.engine.POST("/agy-sync/launch-ticket", s.handleAgySyncLaunchTicket)
+	s.engine.POST("/agy-sync/exchange-ticket", s.handleAgySyncExchangeTicket)
 	s.engine.GET("/agy-sync/status", s.handleAgySyncStatus)
 	s.engine.GET("/agy-sync/health", s.handleAgySyncHealth)
 	s.engine.POST("/agy-sync/slots/reload", s.handleAgySyncReloadSlots)

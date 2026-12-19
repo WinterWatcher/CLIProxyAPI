@@ -1267,7 +1267,13 @@ func (a *executorAdapter) executePreparedWithAttribution(ctx context.Context, au
 	}
 	pluginResp, errExecute := a.executor.Execute(ctx, pluginReq)
 	if errExecute != nil {
-		return coreexecutor.Response{}, nil, a.homeLocalExecutorError(ctx, errExecute)
+		return coreexecutor.Response{}, nil, normalizePluginTransientNetworkError(a.homeLocalExecutorError(ctx, errExecute))
+	}
+	if errNet := transientNetworkErrorFromPayload(pluginResp.Payload); errNet != nil {
+		if reporter != nil {
+			reporter.PublishFailure(ctx, errNet)
+		}
+		return coreexecutor.Response{}, pluginResp.Attribution, errNet
 	}
 
 	var detail usage.Detail
@@ -1406,7 +1412,7 @@ func (a *executorAdapter) executeStreamWithAttribution(ctx context.Context, auth
 	}
 	pluginResp, errExecuteStream := a.executor.ExecuteStream(streamCtx, pluginReq)
 	if errExecuteStream != nil {
-		return nil, nil, a.homeLocalExecutorError(ctx, errExecuteStream)
+		return nil, nil, normalizePluginTransientNetworkError(a.homeLocalExecutorError(ctx, errExecuteStream))
 	}
 
 	if reporter != nil {
@@ -1542,6 +1548,7 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 					streamCollector.Observe(a.pluginID, chunk.UsageMeasurements)
 				}
 				if chunk.Err != nil {
+					chunk.Err = normalizePluginTransientNetworkError(chunk.Err)
 					mu.Lock()
 					if streamErr == nil {
 						streamErr = chunk.Err
@@ -1624,7 +1631,12 @@ func (a *executorAdapter) observeAndTranslateExecutorStream(ctx context.Context,
 				}
 				mapped = coreexecutor.StreamChunk{
 					Payload: adapterBody(chunk.Payload, a.executor),
-					Err:     a.homeLocalExecutorError(ctx, chunk.Err),
+					Err:     normalizePluginTransientNetworkError(a.homeLocalExecutorError(ctx, chunk.Err)),
+				}
+				if mapped.Err == nil && !terminalDelivered && len(mapped.Payload) > 0 {
+					if errNet := transientNetworkErrorFromPayload(mapped.Payload); errNet != nil {
+						mapped = coreexecutor.StreamChunk{Err: errNet}
+					}
 				}
 			}
 			if mapped.Err != nil {
@@ -2003,7 +2015,12 @@ func (a *executorAdapter) mapExecutorStreamChunks(ctx context.Context, in <-chan
 				}
 				mapped = coreexecutor.StreamChunk{
 					Payload: adapterBody(chunk.Payload, a.executor),
-					Err:     a.homeLocalExecutorError(ctx, chunk.Err),
+					Err:     normalizePluginTransientNetworkError(a.homeLocalExecutorError(ctx, chunk.Err)),
+				}
+				if mapped.Err == nil && len(mapped.Payload) > 0 {
+					if errNet := transientNetworkErrorFromPayload(mapped.Payload); errNet != nil {
+						mapped = coreexecutor.StreamChunk{Err: errNet}
+					}
 				}
 			}
 			select {

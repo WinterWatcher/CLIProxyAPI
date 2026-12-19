@@ -22,7 +22,10 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Write-Host "===> 1. Local Building CLIProxyAPI (Linux amd64 with CGO) using local Docker..." -ForegroundColor Cyan
 
 $Commit = (git -C $RepoRoot rev-parse --short HEAD).Trim()
-$Version = (git -C $RepoRoot describe --tags --always --dirty).Trim()
+$Version = (git -C $RepoRoot describe --tags --abbrev=0 --match "v*").Trim()
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = (git -C $RepoRoot describe --tags --always).Trim()
+}
 $BuildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 $OutputDir = Join-Path $RepoRoot "dist"

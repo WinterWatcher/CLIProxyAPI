@@ -226,3 +226,70 @@ func TestAgyDirectSlotReloadAndCooldownReset(t *testing.T) {
 		t.Fatalf("expected reset_count=1 and healthy=1, got %s", resetRec.Body.String())
 	}
 }
+
+func TestAgyDirectLaunchTicketExchangeAndPinnedSlot(t *testing.T) {
+	const sk = "sk-test-launch-ticket"
+	srv, eng := setupAgyDirectTestServer(t, sk)
+	eng.POST("/agy-sync/launch-ticket", srv.handleAgySyncLaunchTicket)
+	eng.POST("/agy-sync/exchange-ticket", srv.handleAgySyncExchangeTicket)
+
+	// Proxied unauthenticated caller must be denied.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/agy-sync/launch-ticket", strings.NewReader(`{"slot":"slot-01","client":"app"}`))
+	unauthReq.RemoteAddr = "127.0.0.1:54321"
+	unauthReq.Header.Set("X-Forwarded-For", "203.0.113.9")
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthRec := httptest.NewRecorder()
+	eng.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for proxied launch-ticket without sk, got %d", unauthRec.Code)
+	}
+
+	// Authorized loopback call creates one-time ticket without putting SK in URI.
+	issueReq := httptest.NewRequest(http.MethodPost, "/agy-sync/launch-ticket", strings.NewReader(`{"slot":"slot-01","client":"ide","server_host":"111.229.196.126","server_port":443,"sync_domain":"agy-sync.local"}`))
+	issueReq.RemoteAddr = "127.0.0.1:45678"
+	issueReq.Header.Set("Content-Type", "application/json")
+	issueRec := httptest.NewRecorder()
+	eng.ServeHTTP(issueRec, issueReq)
+	if issueRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 issuing ticket, got %d: %s", issueRec.Code, issueRec.Body.String())
+	}
+	var issued struct {
+		Ticket    string `json:"ticket"`
+		Slot      string `json:"slot"`
+		Client    string `json:"client"`
+		LaunchURI string `json:"launch_uri"`
+	}
+	if err := json.Unmarshal(issueRec.Body.Bytes(), &issued); err != nil {
+		t.Fatal(err)
+	}
+	if issued.Ticket == "" || issued.Slot != "slot-01" || issued.Client != "ide" {
+		t.Fatalf("unexpected issued ticket payload: %+v", issued)
+	}
+	if strings.Contains(issued.LaunchURI, sk) || !strings.HasPrefix(issued.LaunchURI, "agy-direct://launch?") {
+		t.Fatalf("launch uri must not expose sk and must use agy-direct:// scheme: %s", issued.LaunchURI)
+	}
+
+	// First exchange succeeds and pins slot-01 to the SK.
+	exReq := httptest.NewRequest(http.MethodPost, "/agy-sync/exchange-ticket", strings.NewReader(`{"ticket":"`+issued.Ticket+`"}`))
+	exReq.Header.Set("Content-Type", "application/json")
+	exRec := httptest.NewRecorder()
+	eng.ServeHTTP(exRec, exReq)
+	if exRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 exchanging ticket, got %d: %s", exRec.Code, exRec.Body.String())
+	}
+	if !strings.Contains(exRec.Body.String(), `"sk":"`+sk+`"`) || !strings.Contains(exRec.Body.String(), `"slot":"slot-01"`) || !strings.Contains(exRec.Body.String(), `"id_token"`) {
+		t.Fatalf("unexpected exchange response: %s", exRec.Body.String())
+	}
+	if got := srv.ensureAgyDirectGateway().pinnedSlotForSK(sk); got != "slot-01" {
+		t.Fatalf("expected pinned slot slot-01, got %q", got)
+	}
+
+	// Replay exchange must fail (one-time use).
+	replayReq := httptest.NewRequest(http.MethodPost, "/agy-sync/exchange-ticket", strings.NewReader(`{"ticket":"`+issued.Ticket+`"}`))
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayRec := httptest.NewRecorder()
+	eng.ServeHTTP(replayRec, replayReq)
+	if replayRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed ticket, got %d", replayRec.Code)
+	}
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -33,6 +34,7 @@ const (
 	agyDirectVirtualName          = "AGY Server Pool"
 	agyDirectCooldownDuration     = 180 * time.Second
 	agyDirectReloadInterval       = 30 * time.Second
+	agyDirectLaunchTicketTTL      = 5 * time.Minute
 )
 
 var agyDirectTargetHosts = []string{
@@ -113,22 +115,125 @@ type agyDirectPoolSummary struct {
 	Slots         []agyDirectSlotSummary `json:"slots"`
 }
 
+type agyDirectLaunchTicket struct {
+	SK        string
+	Slot      string
+	Client    string
+	ExpiresAt time.Time
+}
+
 type agyDirectGateway struct {
-	mu            sync.Mutex
-	slots         []*agyDirectSlot
-	slotByLabel   map[string]*agyDirectSlot
-	skByRT        map[string]string
-	clientsByProx map[string]*http.Client
-	rrIndex       uint64
-	totalRequests atomic.Int64
-	lastReload    time.Time
+	mu             sync.Mutex
+	slots          []*agyDirectSlot
+	slotByLabel    map[string]*agyDirectSlot
+	skByRT         map[string]string
+	pinnedSlotBySK map[string]string
+	launchTickets  map[string]agyDirectLaunchTicket
+	clientsByProx  map[string]*http.Client
+	rrIndex        uint64
+	totalRequests  atomic.Int64
+	lastReload     time.Time
 }
 
 func newAgyDirectGateway() *agyDirectGateway {
 	return &agyDirectGateway{
-		slotByLabel:   make(map[string]*agyDirectSlot),
-		skByRT:        make(map[string]string),
-		clientsByProx: make(map[string]*http.Client),
+		slotByLabel:    make(map[string]*agyDirectSlot),
+		skByRT:         make(map[string]string),
+		pinnedSlotBySK: make(map[string]string),
+		launchTickets:  make(map[string]agyDirectLaunchTicket),
+		clientsByProx:  make(map[string]*http.Client),
+	}
+}
+
+func (g *agyDirectGateway) setPinnedSlot(sk, slot string) {
+	sk = strings.TrimSpace(sk)
+	slot = strings.TrimSpace(strings.ToLower(slot))
+	if sk == "" {
+		return
+	}
+	g.mu.Lock()
+	if slot == "" || slot == "auto" {
+		delete(g.pinnedSlotBySK, sk)
+	} else {
+		g.pinnedSlotBySK[sk] = slot
+	}
+	g.mu.Unlock()
+}
+
+func (g *agyDirectGateway) pinnedSlotForSK(sk string) string {
+	sk = strings.TrimSpace(sk)
+	if sk == "" {
+		return ""
+	}
+	g.mu.Lock()
+	slot := g.pinnedSlotBySK[sk]
+	g.mu.Unlock()
+	return slot
+}
+
+func agyDirectTicketHash(ticket string) string {
+	sum := sha256.Sum256([]byte("agy-ticket:" + strings.TrimSpace(ticket)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (g *agyDirectGateway) createLaunchTicket(sk, slot, client string) (string, time.Time, error) {
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return "", time.Time{}, err
+	}
+	ticket := "agytkt_" + base64.RawURLEncoding.EncodeToString(raw)
+	expiresAt := time.Now().Add(agyDirectLaunchTicketTTL)
+	normSlot := strings.TrimSpace(strings.ToLower(slot))
+	if normSlot == "auto" {
+		normSlot = ""
+	}
+	normClient := normalizeAgyLaunchClient(client)
+	hash := agyDirectTicketHash(ticket)
+	now := time.Now()
+	g.mu.Lock()
+	for k, v := range g.launchTickets {
+		if !v.ExpiresAt.After(now) {
+			delete(g.launchTickets, k)
+		}
+	}
+	g.launchTickets[hash] = agyDirectLaunchTicket{
+		SK:        strings.TrimSpace(sk),
+		Slot:      normSlot,
+		Client:    normClient,
+		ExpiresAt: expiresAt,
+	}
+	g.mu.Unlock()
+	return ticket, expiresAt, nil
+}
+
+func (g *agyDirectGateway) consumeLaunchTicket(ticket string) (agyDirectLaunchTicket, bool) {
+	ticket = strings.TrimSpace(ticket)
+	if ticket == "" {
+		return agyDirectLaunchTicket{}, false
+	}
+	hash := agyDirectTicketHash(ticket)
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	entry, ok := g.launchTickets[hash]
+	if !ok {
+		return agyDirectLaunchTicket{}, false
+	}
+	delete(g.launchTickets, hash)
+	if !entry.ExpiresAt.After(now) {
+		return agyDirectLaunchTicket{}, false
+	}
+	return entry, true
+}
+
+func normalizeAgyLaunchClient(client string) string {
+	switch strings.TrimSpace(strings.ToLower(client)) {
+	case "ide", "antigravity-ide":
+		return "ide"
+	case "cli", "agy":
+		return "cli"
+	default:
+		return "app"
 	}
 }
 
@@ -450,18 +555,28 @@ func readAgyUnifiedTokenFile(path string) (accessToken, refreshToken string, exp
 	return at, rt, expiry, true
 }
 
-func (g *agyDirectGateway) pickCandidates(s *Server) []*agyDirectSlot {
+func (g *agyDirectGateway) pickCandidates(s *Server, preferredSlot string) []*agyDirectSlot {
 	g.ensureSlotsLoaded(s, false)
 	now := time.Now()
+	preferredSlot = strings.TrimSpace(strings.ToLower(preferredSlot))
+	if preferredSlot == "auto" {
+		preferredSlot = ""
+	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.slots) == 0 {
 		return nil
 	}
+	var preferred *agyDirectSlot
 	healthy := make([]*agyDirectSlot, 0, len(g.slots))
 	cooling := make([]*agyDirectSlot, 0)
-	for _, sl := range g.slots {
+	for i, sl := range g.slots {
+		alias := fmt.Sprintf("slot-%02d", i+1)
+		isPref := preferredSlot != "" && (alias == preferredSlot || strings.EqualFold(sl.Label, preferredSlot))
+		if isPref {
+			preferred = sl
+		}
 		if !sl.CooldownUntil.After(now) {
 			healthy = append(healthy, sl)
 		} else {
@@ -478,9 +593,31 @@ func (g *agyDirectGateway) pickCandidates(s *Server) []*agyDirectSlot {
 	start := int(g.rrIndex % uint64(len(pool)))
 	g.rrIndex++
 	ordered := make([]*agyDirectSlot, 0, len(pool))
-	ordered = append(ordered, pool[start:]...)
-	ordered = append(ordered, pool[:start]...)
+	if preferred != nil && !preferred.CooldownUntil.After(now) {
+		ordered = append(ordered, preferred)
+	}
+	for offset := 0; offset < len(pool); offset++ {
+		sl := pool[(start+offset)%len(pool)]
+		if preferred != nil && !preferred.CooldownUntil.After(now) && sl == preferred {
+			continue
+		}
+		ordered = append(ordered, sl)
+	}
 	return ordered
+}
+
+func (g *agyDirectGateway) pickStrictSlot(s *Server, preferredSlot string) (*agyDirectSlot, bool) {
+	g.ensureSlotsLoaded(s, false)
+	preferredSlot = strings.TrimSpace(strings.ToLower(preferredSlot))
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i, sl := range g.slots {
+		alias := fmt.Sprintf("slot-%02d", i+1)
+		if alias == preferredSlot || strings.EqualFold(sl.Label, preferredSlot) {
+			return sl, true
+		}
+	}
+	return nil, false
 }
 
 func (g *agyDirectGateway) summary(s *Server) agyDirectPoolSummary {
@@ -651,10 +788,24 @@ func agyDirectVirtualIDToken(nowUnix, ttlSeconds int64) string {
 	return enc.EncodeToString(headerJSON) + "." + enc.EncodeToString(payloadJSON) + ".srv"
 }
 
+func (s *Server) defaultAgyDirectSK() string {
+	if s == nil || s.cfg == nil {
+		return ""
+	}
+	for _, k := range s.cfg.APIKeys {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleAgySyncLogin(c *gin.Context) {
 	gw := s.ensureAgyDirectGateway()
 	var req struct {
-		SK string `json:"sk"`
+		SK   string `json:"sk"`
+		Slot string `json:"slot"`
 	}
 	_ = c.ShouldBindJSON(&req)
 	sk := strings.TrimSpace(req.SK)
@@ -667,16 +818,138 @@ func (s *Server) handleAgySyncLogin(c *gin.Context) {
 	}
 
 	rt := gw.registerSK(sk)
+	if strings.TrimSpace(req.Slot) != "" {
+		gw.setPinnedSlot(sk, req.Slot)
+	}
+	now := time.Now().Unix()
+	const expiresIn = 86400 * 30
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":      "ok",
+		"issued_at":   now,
+		"pinned_slot": gw.pinnedSlotForSK(sk),
+		"virtual_profile": gin.H{
+			"email":               agyDirectVirtualEmail,
+			"name":                agyDirectVirtualName,
+			"access_token":        sk,
+			"refresh_token":       rt,
+			"id_token":            agyDirectVirtualIDToken(now, expiresIn),
+			"token_type":          "Bearer",
+			"expires_in":          expiresIn,
+			"expiry_date_seconds": now + expiresIn,
+		},
+		"pool":         gw.summary(s),
+		"target_hosts": agyDirectTargetHosts,
+	})
+}
+
+func (s *Server) handleAgySyncLaunchTicket(c *gin.Context) {
+	if !s.authorizeAgyDirectControl(c) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	var req struct {
+		SK         string `json:"sk"`
+		Slot       string `json:"slot"`
+		Client     string `json:"client"`
+		ServerHost string `json:"server_host"`
+		ServerPort int    `json:"server_port"`
+		SyncDomain string `json:"sync_domain"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	sk := strings.TrimSpace(req.SK)
+	if sk == "" {
+		sk = extractRawCredentialFromRequest(c.Request)
+	}
+	if sk == "" {
+		sk = s.defaultAgyDirectSK()
+	}
+	if !s.validateAgyDirectSK(c.Request.Context(), sk) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no valid gateway sk available"})
+		return
+	}
+	slot := strings.TrimSpace(strings.ToLower(req.Slot))
+	if slot == "auto" {
+		slot = ""
+	}
+	gw := s.ensureAgyDirectGateway()
+	if slot != "" {
+		if _, found := gw.pickStrictSlot(s, slot); !found {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "unknown slot"})
+			return
+		}
+	}
+	ticket, expiresAt, err := gw.createLaunchTicket(sk, slot, req.Client)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate launch ticket"})
+		return
+	}
+	clientName := normalizeAgyLaunchClient(req.Client)
+	port := req.ServerPort
+	if port <= 0 {
+		port = 443
+	}
+	domain := strings.TrimSpace(req.SyncDomain)
+	if domain == "" {
+		domain = "agy-sync.local"
+	}
+	q := url.Values{}
+	if strings.TrimSpace(req.ServerHost) != "" {
+		q.Set("server", strings.TrimSpace(req.ServerHost))
+	}
+	q.Set("port", fmt.Sprintf("%d", port))
+	q.Set("domain", domain)
+	q.Set("ticket", ticket)
+	if slot != "" {
+		q.Set("slot", slot)
+	}
+	q.Set("client", clientName)
+
+	c.JSON(http.StatusOK, gin.H{
+		"status":     "ok",
+		"ticket":     ticket,
+		"slot":       slot,
+		"client":     clientName,
+		"expires_at": expiresAt.UTC().Format(time.RFC3339),
+		"expires_in": int(agyDirectLaunchTicketTTL.Seconds()),
+		"launch_uri": "agy-direct://launch?" + q.Encode(),
+	})
+}
+
+func (s *Server) handleAgySyncExchangeTicket(c *gin.Context) {
+	var req struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	ticket := strings.TrimSpace(req.Ticket)
+	if ticket == "" {
+		ticket = strings.TrimSpace(c.Query("ticket"))
+	}
+	gw := s.ensureAgyDirectGateway()
+	entry, ok := gw.consumeLaunchTicket(ticket)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid or expired launch ticket"})
+		return
+	}
+	if !s.validateAgyDirectSK(c.Request.Context(), entry.SK) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "ticket credential is no longer valid"})
+		return
+	}
+	rt := gw.registerSK(entry.SK)
+	gw.setPinnedSlot(entry.SK, entry.Slot)
 	now := time.Now().Unix()
 	const expiresIn = 86400 * 30
 
 	c.JSON(http.StatusOK, gin.H{
 		"status":    "ok",
 		"issued_at": now,
+		"sk":        entry.SK,
+		"slot":      entry.Slot,
+		"client":    entry.Client,
 		"virtual_profile": gin.H{
 			"email":               agyDirectVirtualEmail,
 			"name":                agyDirectVirtualName,
-			"access_token":        sk,
+			"access_token":        entry.SK,
 			"refresh_token":       rt,
 			"id_token":            agyDirectVirtualIDToken(now, expiresIn),
 			"token_type":          "Bearer",
@@ -867,7 +1140,22 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 		return
 	}
 
-	candidates := gw.pickCandidates(s)
+	preferredSlot := strings.TrimSpace(c.GetHeader("X-Agy-Slot"))
+	if preferredSlot == "" {
+		preferredSlot = gw.pinnedSlotForSK(sk)
+	}
+	strictSlot := strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Agy-Slot-Strict")), "true")
+	var candidates []*agyDirectSlot
+	if strictSlot && preferredSlot != "" && !strings.EqualFold(preferredSlot, "auto") {
+		sl, found := gw.pickStrictSlot(s, preferredSlot)
+		if !found {
+			c.JSON(http.StatusNotFound, gin.H{"error": gin.H{"code": 404, "message": "Requested agy slot not found"}})
+			return
+		}
+		candidates = []*agyDirectSlot{sl}
+	} else {
+		candidates = gw.pickCandidates(s, preferredSlot)
+	}
 	if len(candidates) == 0 {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": gin.H{"code": 503, "message": "No available server agy accounts"}})
 		return
