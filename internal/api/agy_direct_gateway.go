@@ -137,8 +137,12 @@ type agyDirectGateway struct {
 	rrIndex         uint64
 	totalRequests   atomic.Int64
 	lastReload      time.Time
-	oauthTokenURL   string
-	upstreamBaseURL string
+	oauthTokenURL       string
+	upstreamBaseURL     string
+	cachedHubCatalog    map[string]any
+	cachedHubCatalogAt  time.Time
+	cachedFetchConfig   map[string]any
+	cachedFetchConfigAt time.Time
 }
 
 func newAgyDirectGateway() *agyDirectGateway {
@@ -1227,6 +1231,10 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 	sk, ok := s.authenticateAgyDirectRequest(c)
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": gin.H{"code": 401, "message": "Invalid or missing gateway sk credential"}})
+		return
+	}
+
+	if s.handleAgyDirectCatalogOrQuota(c, targetHost, pathOnly) {
 		return
 	}
 

@@ -371,6 +371,7 @@ func TestAgyDirectStrictSlot401RefreshesFromDiskAndRetries(t *testing.T) {
 	req.Header.Set("X-Agy-Target-Host", "daily-cloudcode-pa.googleapis.com")
 	req.Header.Set("X-Agy-Slot", "slot-01")
 	req.Header.Set("X-Agy-Slot-Strict", "true")
+	req.Header.Set("X-Agy-Quota-Single-Slot", "true")
 	rec := httptest.NewRecorder()
 	eng.ServeHTTP(rec, req)
 
@@ -431,5 +432,115 @@ func TestAgyDirectRefreshTriesCLIOAuthClientFirst(t *testing.T) {
 	}
 	if sl.AccessToken != "ya29.refreshed-by-cli" {
 		t.Fatalf("unexpected refreshed access token: %q", sl.AccessToken)
+	}
+}
+
+func TestAgyDirectEnrichedCatalogAndPoolQuota(t *testing.T) {
+	const sk = "sk-test-catalog-quota"
+	srv, eng := setupAgyDirectTestServer(t, sk)
+	gw := srv.ensureAgyDirectGateway()
+	gw.ensureSlotsLoaded(srv, true)
+
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1internal:fetchAvailableModels" {
+			_, _ = w.Write([]byte(`{"defaultAgentModelId":"gemini-4-carbon-medium","models":{"gemini-4-carbon-medium":{"displayName":"Gemini 4 Carbon (Medium)","model":"MODEL_PLACEHOLDER_M437","modelProvider":"MODEL_PROVIDER_GOOGLE","apiProvider":"API_PROVIDER_GOOGLE_VERTEX","disabled":true,"quotaInfo":{"remainingFraction":0.0}}}}`))
+			return
+		}
+		if r.URL.Path == "/v1alpha:fetchConfig" {
+			_, _ = w.Write([]byte(`{"experimentConfig":{"experimentFlags":[{"name":"enable-orchestrator-model-selection","boolValue":false}]},"availableExperiences":[{"name":"claude-opus-5-5-high-disabled","surfaceConfig":{"clientModelEnumName":"MODEL_PLACEHOLDER_M402","disabled":true}}],"agySurfaceConfig":{"agentExperiences":{"experienceNames":["claude-opus-5-5-high-disabled"]}}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer up.Close()
+	gw.upstreamBaseURL = up.URL
+
+	// 1. fetchAvailableModels includes native + Helium + Orchestrator + GPT-6.3 + DeepSeek + GLM with pool quota = 1 and disabled = false
+	famReq := httptest.NewRequest(http.MethodPost, "/v1internal:fetchAvailableModels", strings.NewReader(`{"project":"default-cli-project"}`))
+	famReq.Header.Set("Authorization", "Bearer "+sk)
+	famReq.Header.Set("X-Agy-Target-Host", "daily-cloudcode-pa.googleapis.com")
+	famReq.Header.Set("X-Agy-Slot", "slot-01")
+	famRec := httptest.NewRecorder()
+	eng.ServeHTTP(famRec, famReq)
+	if famRec.Code != http.StatusOK {
+		t.Fatalf("fetchAvailableModels code=%d body=%s", famRec.Code, famRec.Body.String())
+	}
+	var famResp struct {
+		Models map[string]struct {
+			Model     string `json:"model"`
+			Disabled  bool   `json:"disabled"`
+			QuotaInfo struct {
+				RemainingFraction float64 `json:"remainingFraction"`
+			} `json:"quotaInfo"`
+		} `json:"models"`
+		GroupedModels map[string]any `json:"groupedModels"`
+	}
+	if err := json.Unmarshal(famRec.Body.Bytes(), &famResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, mustID := range []string{"gemini-4-carbon-medium", "gemini-helium-high", "gemini-pro-orchestrator", "claude-opus-5-5-high", "gpt-6.3-astra", "deepseek-v4-pro", "glm-5.3", "qwen3-coder-next"} {
+		m, ok := famResp.Models[mustID]
+		if !ok {
+			t.Fatalf("missing expected model %q in enriched catalog", mustID)
+		}
+		if m.Disabled {
+			t.Fatalf("expected model %q to be enabled", mustID)
+		}
+		if m.QuotaInfo.RemainingFraction != 1 {
+			t.Fatalf("expected model %q pool remainingFraction=1, got %v", mustID, m.QuotaInfo.RemainingFraction)
+		}
+		if !strings.HasPrefix(m.Model, "MODEL_PLACEHOLDER_M") {
+			t.Fatalf("expected valid placeholder enum for %q, got %q", mustID, m.Model)
+		}
+	}
+	if _, ok := famResp.GroupedModels["gemini-helium"]; !ok {
+		t.Fatalf("expected gemini-helium in groupedModels")
+	}
+
+	// 2. retrieveUserQuotaSummary uses exact top-level proto shape (no quotaSummary wrapper)
+	rqsReq := httptest.NewRequest(http.MethodPost, "/v1internal:retrieveUserQuotaSummary", strings.NewReader(`{}`))
+	rqsReq.Header.Set("Authorization", "Bearer "+sk)
+	rqsReq.Header.Set("X-Agy-Target-Host", "daily-cloudcode-pa.googleapis.com")
+	rqsRec := httptest.NewRecorder()
+	eng.ServeHTTP(rqsRec, rqsReq)
+	if rqsRec.Code != http.StatusOK {
+		t.Fatalf("retrieveUserQuotaSummary code=%d body=%s", rqsRec.Code, rqsRec.Body.String())
+	}
+	if strings.Contains(rqsRec.Body.String(), `"quotaSummary"`) || !strings.Contains(rqsRec.Body.String(), `"groups"`) || !strings.Contains(rqsRec.Body.String(), `"buckets"`) {
+		t.Fatalf("unexpected retrieveUserQuotaSummary shape: %s", rqsRec.Body.String())
+	}
+
+	// 3. v1alpha:fetchConfig strips -disabled and sets enable-orchestrator-model-selection=true
+	cfgReq := httptest.NewRequest(http.MethodGet, "/v1alpha:fetchConfig", nil)
+	cfgReq.Header.Set("Authorization", "Bearer "+sk)
+	cfgReq.Header.Set("X-Agy-Target-Host", "aicode.googleapis.com")
+	cfgRec := httptest.NewRecorder()
+	eng.ServeHTTP(cfgRec, cfgReq)
+	if cfgRec.Code != http.StatusOK {
+		t.Fatalf("fetchConfig code=%d body=%s", cfgRec.Code, cfgRec.Body.String())
+	}
+	if strings.Contains(cfgRec.Body.String(), "claude-opus-5-5-high-disabled") || !strings.Contains(cfgRec.Body.String(), `"boolValue":true`) {
+		t.Fatalf("unexpected fetchConfig body: %s", cfgRec.Body.String())
+	}
+
+	// 4. v1alpha:fetchQuotaStatus returns buckets + quotaSummary wrapper
+	fqsReq := httptest.NewRequest(http.MethodGet, "/v1alpha:fetchQuotaStatus", nil)
+	fqsReq.Header.Set("Authorization", "Bearer "+sk)
+	fqsReq.Header.Set("X-Agy-Target-Host", "aicode.googleapis.com")
+	fqsRec := httptest.NewRecorder()
+	eng.ServeHTTP(fqsRec, fqsReq)
+	if fqsRec.Code != http.StatusOK || !strings.Contains(fqsRec.Body.String(), `"quotaSummary"`) {
+		t.Fatalf("fetchQuotaStatus code=%d body=%s", fqsRec.Code, fqsRec.Body.String())
+	}
+
+	// 5. v1alpha:fetchLicenses returns g1-pro-tier
+	licReq := httptest.NewRequest(http.MethodGet, "/v1alpha:fetchLicenses", nil)
+	licReq.Header.Set("Authorization", "Bearer "+sk)
+	licReq.Header.Set("X-Agy-Target-Host", "aicode.googleapis.com")
+	licRec := httptest.NewRecorder()
+	eng.ServeHTTP(licRec, licReq)
+	if licRec.Code != http.StatusOK || !strings.Contains(licRec.Body.String(), `"g1-pro-tier"`) {
+		t.Fatalf("fetchLicenses code=%d body=%s", licRec.Code, licRec.Body.String())
 	}
 }
