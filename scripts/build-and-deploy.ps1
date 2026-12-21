@@ -8,8 +8,11 @@ param (
 )
 
 if ([string]::IsNullOrWhiteSpace($ServerKey)) {
+    $PreferredKey = Join-Path $env:USERPROFILE ".ssh\bt.940817.xyz_id_ed25519"
     $DefaultKey = Join-Path $env:USERPROFILE ".ssh\id_ed25519_111_229_196_126"
-    if (Test-Path $DefaultKey) {
+    if (Test-Path $PreferredKey) {
+        $ServerKey = $PreferredKey
+    } elseif (Test-Path $DefaultKey) {
         $ServerKey = $DefaultKey
     } else {
         $ServerKey = "C:\Users\Administrator\.ssh\111.229.196.126_id_ed25519"
@@ -43,8 +46,6 @@ docker run --rm `
     -e CGO_ENABLED=1 `
     -e GOOS=linux `
     -e GOARCH=amd64 `
-    -e HTTP_PROXY="http://host.docker.internal:7890" `
-    -e HTTPS_PROXY="http://host.docker.internal:7890" `
     -e GOPROXY="https://goproxy.cn,https://proxy.golang.org,direct" `
     -v go-pkg-cache:/go/pkg/mod `
     -v "${RepoRoot}:/app" `

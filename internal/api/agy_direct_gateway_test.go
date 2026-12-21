@@ -293,3 +293,143 @@ func TestAgyDirectLaunchTicketExchangeAndPinnedSlot(t *testing.T) {
 		t.Fatalf("expected 401 on replayed ticket, got %d", replayRec.Code)
 	}
 }
+
+func TestAgyDirectTokenInfoInterception(t *testing.T) {
+	const sk = "sk-test-tokeninfo-123"
+	_, eng := setupAgyDirectTestServer(t, sk)
+
+	// Valid sk via query param on /oauth2/v3/tokeninfo
+	okReq := httptest.NewRequest(http.MethodGet, "/oauth2/v3/tokeninfo?access_token="+sk, nil)
+	okReq.Header.Set("X-Agy-Target-Host", "oauth2.googleapis.com")
+	okRec := httptest.NewRecorder()
+	eng.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid tokeninfo, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	if !strings.Contains(okRec.Body.String(), `"email":"`+agyDirectVirtualEmail+`"`) || !strings.Contains(okRec.Body.String(), `"expires_in"`) {
+		t.Fatalf("unexpected tokeninfo body: %s", okRec.Body.String())
+	}
+
+	// Invalid token must return 400
+	badReq := httptest.NewRequest(http.MethodGet, "/oauth2/v3/tokeninfo?access_token=sk-invalid", nil)
+	badReq.Header.Set("X-Agy-Target-Host", "oauth2.googleapis.com")
+	badRec := httptest.NewRecorder()
+	eng.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid tokeninfo, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+}
+
+func TestAgyDirectStrictSlot401RefreshesFromDiskAndRetries(t *testing.T) {
+	const sk = "sk-test-strict-401"
+	srv, eng := setupAgyDirectTestServer(t, sk)
+	gw := srv.ensureAgyDirectGateway()
+	gw.ensureSlotsLoaded(srv, true)
+
+	// Set up mock upstream that rejects the initial token once, then accepts refreshed disk token
+	// and verifies v1internal consumer track + aicode-consumers project normalization + stripped gateway headers.
+	var sawAuths []string
+	var sawTrack, sawSlotHeader, sawStrictHeader, sawProject string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAuths = append(sawAuths, r.Header.Get("Authorization"))
+		sawTrack = r.Header.Get("X-Aicode-Account-Track")
+		sawSlotHeader = r.Header.Get("X-Agy-Slot")
+		sawStrictHeader = r.Header.Get("X-Agy-Slot-Strict")
+		var bodyMap map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&bodyMap)
+		if p, ok := bodyMap["project"].(string); ok {
+			sawProject = p
+		}
+		if len(sawAuths) == 1 {
+			// Simulate external CLI writing a fresh token to disk before returning 401
+			gw.mu.Lock()
+			tokPath := gw.slots[0].TokenPath
+			gw.mu.Unlock()
+			freshTok := map[string]any{
+				"token": map[string]any{
+					"access_token":  "ya29.fresh-from-disk",
+					"refresh_token": "1//real-secret-refresh-token",
+					"expiry":        time.Now().Add(2 * time.Hour).Format(time.RFC3339),
+				},
+			}
+			raw, _ := json.Marshal(freshTok)
+			_ = os.WriteFile(tokPath, raw, 0o600)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":401,"message":"expired"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer up.Close()
+	gw.upstreamBaseURL = up.URL
+
+	req := httptest.NewRequest(http.MethodPost, "/v1internal:retrieveUserQuotaSummary", strings.NewReader(`{"project":"default-cli-project"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+sk)
+	req.Header.Set("X-Agy-Target-Host", "daily-cloudcode-pa.googleapis.com")
+	req.Header.Set("X-Agy-Slot", "slot-01")
+	req.Header.Set("X-Agy-Slot-Strict", "true")
+	rec := httptest.NewRecorder()
+	eng.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected strict slot 401 to refresh and retry to 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(sawAuths) != 2 || sawAuths[1] != "Bearer ya29.fresh-from-disk" {
+		t.Fatalf("expected 2 attempts with refreshed token on retry, got %v", sawAuths)
+	}
+	if sawTrack != "consumer" {
+		t.Fatalf("expected X-Aicode-Account-Track=consumer, got %q", sawTrack)
+	}
+	if sawProject != "aicode-consumers" {
+		t.Fatalf("expected project rewritten to aicode-consumers, got %q", sawProject)
+	}
+	if sawSlotHeader != "" || sawStrictHeader != "" {
+		t.Fatalf("expected internal slot headers stripped upstream, got slot=%q strict=%q", sawSlotHeader, sawStrictHeader)
+	}
+}
+
+func TestAgyDirectRefreshTriesCLIOAuthClientFirst(t *testing.T) {
+	const sk = "sk-test-cli-refresh"
+	srv, _ := setupAgyDirectTestServer(t, sk)
+	gw := srv.ensureAgyDirectGateway()
+	gw.ensureSlotsLoaded(srv, true)
+
+	t.Setenv("AGY_DIRECT_CLI_CLIENT_ID", "884354919052-test-cli.apps.googleusercontent.com")
+	t.Setenv("AGY_DIRECT_CLI_CLIENT_SECRET", "GOCSPX-test-cli-secret")
+
+	var triedClientIDs []string
+	tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		cid := r.FormValue("client_id")
+		triedClientIDs = append(triedClientIDs, cid)
+		if cid == "884354919052-test-cli.apps.googleusercontent.com" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"ya29.refreshed-by-cli","expires_in":3600}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized_client"}`))
+	}))
+	defer tokSrv.Close()
+	gw.oauthTokenURL = tokSrv.URL
+
+	// Expire current slot token and remove disk file so refresh must hit OAuth server.
+	gw.mu.Lock()
+	sl := gw.slots[0]
+	sl.ExpiresAt = time.Now().Add(-5 * time.Minute)
+	_ = os.Remove(sl.TokenPath)
+	gw.mu.Unlock()
+
+	if !gw.refreshSlotToken(t.Context(), sl) {
+		t.Fatalf("expected refreshSlotToken to succeed via CLI OAuth client")
+	}
+	if len(triedClientIDs) != 1 || triedClientIDs[0] != "884354919052-test-cli.apps.googleusercontent.com" {
+		t.Fatalf("expected CLI OAuth client to be tried first, got %v", triedClientIDs)
+	}
+	if sl.AccessToken != "ya29.refreshed-by-cli" {
+		t.Fatalf("unexpected refreshed access token: %q", sl.AccessToken)
+	}
+}

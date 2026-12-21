@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -35,6 +36,8 @@ const (
 	agyDirectCooldownDuration     = 180 * time.Second
 	agyDirectReloadInterval       = 30 * time.Second
 	agyDirectLaunchTicketTTL      = 5 * time.Minute
+	agyDirectCLIGoogleClientID    = "884354919052-36trc1jjb3tguiac32ov6cod268c5blh.apps.googleusercontent.com"
+	agyDirectConsumerProject      = "aicode-consumers"
 )
 
 var agyDirectTargetHosts = []string{
@@ -66,9 +69,9 @@ var agyDirectHostSet = func() map[string]struct{} {
 }()
 
 var agyDirectSilentHosts = map[string]struct{}{
-	"feedback-pa.googleapis.com":      {},
+	"feedback-pa.googleapis.com":        {},
 	"firebaselogging-pa.googleapis.com": {},
-	"play.googleapis.com":             {},
+	"play.googleapis.com":               {},
 }
 
 var agyDirectHopByHopHeaders = map[string]struct{}{
@@ -85,17 +88,18 @@ var agyDirectHopByHopHeaders = map[string]struct{}{
 }
 
 type agyDirectSlot struct {
-	Label         string
-	PlanType      string
-	ProxyURL      string
-	HomeDir       string
-	TokenPath     string
-	AccessToken   string
-	RefreshToken  string
-	ExpiresAt     time.Time
-	CooldownUntil time.Time
-	OKCount       int64
-	ErrCount      int64
+	Label          string
+	PlanType       string
+	DiscoveredTier string
+	ProxyURL       string
+	HomeDir        string
+	TokenPath      string
+	AccessToken    string
+	RefreshToken   string
+	ExpiresAt      time.Time
+	CooldownUntil  time.Time
+	OKCount        int64
+	ErrCount       int64
 }
 
 type agyDirectSlotSummary struct {
@@ -123,16 +127,18 @@ type agyDirectLaunchTicket struct {
 }
 
 type agyDirectGateway struct {
-	mu             sync.Mutex
-	slots          []*agyDirectSlot
-	slotByLabel    map[string]*agyDirectSlot
-	skByRT         map[string]string
-	pinnedSlotBySK map[string]string
-	launchTickets  map[string]agyDirectLaunchTicket
-	clientsByProx  map[string]*http.Client
-	rrIndex        uint64
-	totalRequests  atomic.Int64
-	lastReload     time.Time
+	mu              sync.Mutex
+	slots           []*agyDirectSlot
+	slotByLabel     map[string]*agyDirectSlot
+	skByRT          map[string]string
+	pinnedSlotBySK  map[string]string
+	launchTickets   map[string]agyDirectLaunchTicket
+	clientsByProx   map[string]*http.Client
+	rrIndex         uint64
+	totalRequests   atomic.Int64
+	lastReload      time.Time
+	oauthTokenURL   string
+	upstreamBaseURL string
 }
 
 func newAgyDirectGateway() *agyDirectGateway {
@@ -657,53 +663,111 @@ func (g *agyDirectGateway) summary(s *Server) agyDirectPoolSummary {
 }
 
 func (g *agyDirectGateway) refreshSlotToken(ctx context.Context, sl *agyDirectSlot) bool {
-	if sl == nil || strings.TrimSpace(sl.RefreshToken) == "" {
+	if sl == nil {
 		return false
 	}
-	form := url.Values{}
-	form.Set("client_id", agyDirectGoogleClientID)
-	form.Set("client_secret", agyDirectGoogleClientSecret)
-	form.Set("refresh_token", sl.RefreshToken)
-	form.Set("grant_type", "refresh_token")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return false
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	client, errClient := g.httpClientForProxy(sl.ProxyURL)
-	if errClient != nil {
-		log.WithError(errClient).Warnf("agy-direct: token refresh proxy error slot=%s", sl.Label)
-		return false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		log.WithError(err).Warnf("agy-direct: token refresh network error slot=%s", sl.Label)
-		return false
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		log.Warnf("agy-direct: token refresh failed slot=%s status=%d body=%s", sl.Label, resp.StatusCode, strings.TrimSpace(string(raw)))
-		return false
-	}
-	var tokResp struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}
-	if json.Unmarshal(raw, &tokResp) != nil || strings.TrimSpace(tokResp.AccessToken) == "" {
-		return false
-	}
-	if tokResp.ExpiresIn <= 0 {
-		tokResp.ExpiresIn = 3600
-	}
 	g.mu.Lock()
-	sl.AccessToken = strings.TrimSpace(tokResp.AccessToken)
-	sl.ExpiresAt = time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+	prevAT := sl.AccessToken
+	prevExp := sl.ExpiresAt
+	tokPath := sl.TokenPath
+	rt := strings.TrimSpace(sl.RefreshToken)
+	proxyURL := sl.ProxyURL
+	label := sl.Label
+	tokURL := strings.TrimSpace(g.oauthTokenURL)
 	g.mu.Unlock()
-	log.Infof("agy-direct: refreshed server token slot=%s expires_in=%ds", sl.Label, tokResp.ExpiresIn)
-	return true
+
+	// Check if the local agy CLI already refreshed the unified token file on disk.
+	if strings.TrimSpace(tokPath) != "" {
+		if diskAT, diskRT, diskExp, ok := readAgyUnifiedTokenFile(tokPath); ok && diskAT != "" {
+			notExpired := diskExp.IsZero() || time.Until(diskExp) > 120*time.Second
+			freshChange := diskAT != prevAT && (diskExp.IsZero() || time.Until(diskExp) > 30*time.Second)
+			newerExpiry := notExpired && (prevExp.IsZero() || diskExp.After(prevExp))
+			if freshChange || newerExpiry {
+				g.mu.Lock()
+				sl.AccessToken = diskAT
+				if diskRT != "" {
+					sl.RefreshToken = diskRT
+				}
+				sl.ExpiresAt = diskExp
+				g.mu.Unlock()
+				log.Infof("agy-direct: reloaded fresh server token from disk slot=%s", label)
+				return true
+			}
+		}
+	}
+
+	if rt == "" {
+		return false
+	}
+	if tokURL == "" {
+		tokURL = "https://oauth2.googleapis.com/token"
+	}
+
+	type oauthCred struct {
+		id     string
+		secret string
+	}
+	var creds []oauthCred
+	cliID := strings.TrimSpace(os.Getenv("AGY_DIRECT_CLI_CLIENT_ID"))
+	if cliID == "" {
+		cliID = agyDirectCLIGoogleClientID
+	}
+	if cliSecret := strings.TrimSpace(os.Getenv("AGY_DIRECT_CLI_CLIENT_SECRET")); cliID != "" && cliSecret != "" {
+		creds = append(creds, oauthCred{id: cliID, secret: cliSecret})
+	}
+	if agyDirectGoogleClientID != "" && agyDirectGoogleClientSecret != "" && (len(creds) == 0 || creds[0].id != agyDirectGoogleClientID) {
+		creds = append(creds, oauthCred{id: agyDirectGoogleClientID, secret: agyDirectGoogleClientSecret})
+	}
+
+	client, errClient := g.httpClientForProxy(proxyURL)
+	if errClient != nil {
+		log.WithError(errClient).Warnf("agy-direct: token refresh proxy error slot=%s", label)
+		return false
+	}
+
+	for _, cred := range creds {
+		form := url.Values{}
+		form.Set("client_id", cred.id)
+		form.Set("client_secret", cred.secret)
+		form.Set("refresh_token", rt)
+		form.Set("grant_type", "refresh_token")
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokURL, strings.NewReader(form.Encode()))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			log.WithError(err).Warnf("agy-direct: token refresh network error slot=%s", label)
+			return false
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			log.Warnf("agy-direct: token refresh failed slot=%s status=%d body=%s", label, resp.StatusCode, strings.TrimSpace(string(raw)))
+			continue
+		}
+		var tokResp struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int64  `json:"expires_in"`
+		}
+		if json.Unmarshal(raw, &tokResp) != nil || strings.TrimSpace(tokResp.AccessToken) == "" {
+			continue
+		}
+		if tokResp.ExpiresIn <= 0 {
+			tokResp.ExpiresIn = 3600
+		}
+		g.mu.Lock()
+		sl.AccessToken = strings.TrimSpace(tokResp.AccessToken)
+		sl.ExpiresAt = time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+		g.mu.Unlock()
+		log.Infof("agy-direct: refreshed server token slot=%s expires_in=%ds", label, tokResp.ExpiresIn)
+		return true
+	}
+	return false
 }
 
 func (s *Server) ensureAgyDirectGateway() *agyDirectGateway {
@@ -1093,6 +1157,32 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 		return
 	}
 
+	if targetHost == "oauth2.googleapis.com" && (pathOnly == "/tokeninfo" || pathOnly == "/oauth2/v1/tokeninfo" || pathOnly == "/oauth2/v3/tokeninfo") {
+		token := strings.TrimSpace(c.Query("access_token"))
+		if token == "" {
+			token = strings.TrimSpace(c.PostForm("access_token"))
+		}
+		if token == "" {
+			token = extractRawCredentialFromRequest(c.Request)
+		}
+		if token != "" && s.validateAgyDirectSK(c.Request.Context(), token) {
+			c.JSON(http.StatusOK, gin.H{
+				"azp":            agyDirectGoogleClientID,
+				"aud":            agyDirectGoogleClientID,
+				"sub":            "100000000000000000001",
+				"scope":          "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cloud-platform",
+				"exp":            fmt.Sprintf("%d", time.Now().Add(time.Hour).Unix()),
+				"expires_in":     "3600",
+				"email":          agyDirectVirtualEmail,
+				"email_verified": "true",
+				"access_type":    "offline",
+			})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_token", "error_description": "Invalid Value"})
+		return
+	}
+
 	if targetHost == "oauth2.googleapis.com" && c.Request.Method == http.MethodPost && (pathOnly == "/token" || pathOnly == "/oauth2/v4/token") {
 		rawBody, _ := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 		vals, _ := url.ParseQuery(string(rawBody))
@@ -1182,8 +1272,19 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 		}
 	}
 	targetURL := "https://" + targetHost + pathOnly
+	if strings.TrimSpace(gw.upstreamBaseURL) != "" {
+		targetURL = strings.TrimRight(strings.TrimSpace(gw.upstreamBaseURL), "/") + pathOnly
+	}
 	if rawQuery != "" {
 		targetURL += "?" + rawQuery
+	}
+
+	reqHeaders := c.Request.Header.Clone()
+	if isAgyCloudCodeHost(targetHost) && strings.HasPrefix(pathOnly, "/v1internal") {
+		if strings.TrimSpace(reqHeaders.Get("X-Aicode-Account-Track")) == "" {
+			reqHeaders.Set("X-Aicode-Account-Track", "consumer")
+		}
+		bodyBytes = normalizeAgyV1InternalBody(pathOnly, reqHeaders, bodyBytes)
 	}
 
 	gw.totalRequests.Add(1)
@@ -1202,7 +1303,7 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 			_ = gw.refreshSlotToken(c.Request.Context(), sl)
 		}
 
-		resp, errDo := doAgyUpstreamRequest(c.Request.Context(), gw, sl, c.Request.Method, targetURL, targetHost, c.Request.Header, bodyBytes)
+		resp, errDo := doAgyUpstreamRequest(c.Request.Context(), gw, sl, c.Request.Method, targetURL, targetHost, reqHeaders, bodyBytes)
 		if errDo != nil {
 			lastErr = errDo.Error()
 			gw.mu.Lock()
@@ -1212,22 +1313,44 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 			continue
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized && attempt < maxAttempts-1 {
-			_ = resp.Body.Close()
-			if gw.refreshSlotToken(c.Request.Context(), sl) {
-				respRetry, errRetry := doAgyUpstreamRequest(c.Request.Context(), gw, sl, c.Request.Method, targetURL, targetHost, c.Request.Header, bodyBytes)
+		if resp.StatusCode == http.StatusUnauthorized {
+			refreshed := gw.refreshSlotToken(c.Request.Context(), sl)
+			if refreshed {
+				_ = resp.Body.Close()
+				respRetry, errRetry := doAgyUpstreamRequest(c.Request.Context(), gw, sl, c.Request.Method, targetURL, targetHost, reqHeaders, bodyBytes)
 				if errRetry == nil && respRetry.StatusCode != http.StatusUnauthorized && respRetry.StatusCode != http.StatusTooManyRequests {
 					streamAgyUpstreamResponse(c, gw, sl, respRetry)
 					return
 				}
 				if respRetry != nil {
+					if attempt >= maxAttempts-1 {
+						streamAgyUpstreamResponse(c, gw, sl, respRetry)
+						return
+					}
 					_ = respRetry.Body.Close()
+				} else if attempt >= maxAttempts-1 {
+					lastErr = errRetry.Error()
+					gw.mu.Lock()
+					sl.ErrCount++
+					sl.CooldownUntil = time.Now().Add(agyDirectCooldownDuration)
+					gw.mu.Unlock()
+					break
 				}
 			}
 			gw.mu.Lock()
 			sl.ErrCount++
 			sl.CooldownUntil = time.Now().Add(agyDirectCooldownDuration)
 			gw.mu.Unlock()
+			if attempt < maxAttempts-1 {
+				if !refreshed {
+					_ = resp.Body.Close()
+				}
+				continue
+			}
+			if !refreshed {
+				streamAgyUpstreamResponse(c, gw, sl, resp)
+				return
+			}
 			continue
 		}
 
@@ -1249,6 +1372,74 @@ func (s *Server) handleAgyDirectProxy(c *gin.Context, targetHost string) {
 	}
 
 	c.JSON(http.StatusBadGateway, gin.H{"error": gin.H{"code": 502, "message": lastErr}})
+}
+
+func isAgyCloudCodeHost(targetHost string) bool {
+	switch targetHost {
+	case "daily-cloudcode-pa.googleapis.com",
+		"daily-cloudcode-pa.sandbox.googleapis.com",
+		"cloudcode-pa.googleapis.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeAgyV1InternalBody(pathOnly string, headers http.Header, body []byte) []byte {
+	if len(body) == 0 {
+		return body
+	}
+	raw := body
+	wasGzip := headers != nil && strings.Contains(strings.ToLower(headers.Get("Content-Encoding")), "gzip")
+	if wasGzip {
+		gr, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return body
+		}
+		decompressed, errRead := io.ReadAll(io.LimitReader(gr, 128<<20))
+		_ = gr.Close()
+		if errRead != nil {
+			return body
+		}
+		raw = decompressed
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+		return body
+	}
+	changed := false
+	if projVal, exists := payload["project"]; exists {
+		if projStr, ok := projVal.(string); ok {
+			p := strings.TrimSpace(projStr)
+			if p == "" || p == "default-cli-project" || p == "agy-sync-local-project" || p == "outside-of-project" {
+				payload["project"] = agyDirectConsumerProject
+				changed = true
+			}
+		}
+	} else if pathOnly != "/v1internal:loadCodeAssist" && pathOnly != "/v1internal:onboardUser" {
+		switch pathOnly {
+		case "/v1internal:streamGenerateContent",
+			"/v1internal:generateContent",
+			"/v1internal:retrieveUserQuotaSummary",
+			"/v1internal:fetchAvailableModels",
+			"/v1internal:fetchUserInfo",
+			"/v1internal:fetchAdminControls",
+			"/v1internal:listExperiments":
+			payload["project"] = agyDirectConsumerProject
+			changed = true
+		}
+	}
+	if !changed {
+		return body
+	}
+	updated, err := json.Marshal(payload)
+	if err != nil {
+		return body
+	}
+	if wasGzip && headers != nil {
+		headers.Del("Content-Encoding")
+	}
+	return updated
 }
 
 func doAgyUpstreamRequest(
@@ -1274,7 +1465,7 @@ func doAgyUpstreamRequest(
 		if _, hop := agyDirectHopByHopHeaders[kl]; hop {
 			continue
 		}
-		if kl == "x-original-host" || kl == "x-agy-target-host" || kl == "x-agy-sk" || kl == "x-api-key" || kl == "x-goog-api-key" || kl == "x-real-ip" || kl == "x-forwarded-for" || kl == "x-forwarded-proto" || kl == "authorization" {
+		if kl == "x-original-host" || kl == "x-agy-target-host" || kl == "x-agy-sk" || kl == "x-agy-slot" || kl == "x-agy-slot-strict" || kl == "x-api-key" || kl == "x-goog-api-key" || kl == "x-real-ip" || kl == "x-forwarded-for" || kl == "x-forwarded-proto" || kl == "authorization" {
 			continue
 		}
 		for _, v := range vals {
