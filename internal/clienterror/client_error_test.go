@@ -462,6 +462,26 @@ func TestIsRequestFault(t *testing.T) {
 			err:    errors.New("account disabled: error code: 1010"),
 			want:   false,
 		},
+		{
+			name:   "invalid prompt image header mismatch behind bad gateway",
+			status: http.StatusBadGateway,
+			err:    errors.New(`invalid prompt: prompt[1]: image: invalid image/png payload: image header format "image/jpeg" does not match image/png`),
+			want:   true,
+		},
+		{
+			name: "invalid prompt in responseBodyProvider behind bad gateway",
+			err: responseBodyError{
+				status: http.StatusBadGateway,
+				body:   `invalid prompt: prompt[1]: image: invalid image/png payload: image header format "image/jpeg" does not match image/png`,
+			},
+			want: true,
+		},
+		{
+			name:   "server error json mentioning invalid prompt is not request fault",
+			status: http.StatusInternalServerError,
+			err:    errors.New(`{"error":{"type":"server_error","message":"invalid prompt: backend panic"}}`),
+			want:   false,
+		},
 		{name: "quota", status: http.StatusTooManyRequests, err: errors.New("quota")},
 		{name: "transport", status: http.StatusBadGateway, err: errors.New("unexpected EOF")},
 		{name: "invalid JSON body", status: http.StatusBadGateway, err: errors.New(`{"error":`)},

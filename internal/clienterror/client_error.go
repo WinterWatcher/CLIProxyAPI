@@ -130,7 +130,7 @@ func IsRequestFault(status int, err error) bool {
 	if hasRequestFaultBody(err) {
 		return true
 	}
-	if err != nil && (IsItemNotPersisted(err.Error()) || IsOpenAIPolicyBlockError(err) || IsGeminiFilterBlockError(err) || IsClaudePolicyRefusalError(err)) {
+	if err != nil && (IsItemNotPersisted(err.Error()) || IsOpenAIPolicyBlockError(err) || IsGeminiFilterBlockError(err) || IsClaudePolicyRefusalError(err) || IsInvalidPromptError(err)) {
 		return true
 	}
 	switch status {
@@ -387,6 +387,36 @@ func hasOpenAIPolicyBlockPrefix(text string) bool {
 		strings.HasPrefix(lower, "this request has been flagged for possible cybersecurity risk.") ||
 		strings.HasPrefix(lower, "this request was blocked due to a misalignment policy violation.") ||
 		strings.HasPrefix(lower, "invalid prompt: we've limited access to this content for safety reasons.")
+}
+
+// IsInvalidPromptError reports whether err carries a plain-text "invalid prompt: ..."
+// rejection (such as mismatched image MIME headers or malformed prompt blocks) caused
+// by the caller's request rather than the selected credential.
+func IsInvalidPromptError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isInvalidPromptRawText(err.Error()) {
+		return true
+	}
+	type responseBodyProvider interface {
+		ResponseBody() []byte
+	}
+	var responseBody responseBodyProvider
+	if errors.As(err, &responseBody) && responseBody != nil && len(responseBody.ResponseBody()) > 0 {
+		if isInvalidPromptRawText(string(responseBody.ResponseBody())) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInvalidPromptRawText(raw string) bool {
+	trimmed := unwrapKnownErrorWrapper(strings.TrimSpace(raw))
+	if trimmed == "" || ojson.Valid(trimmed) {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(trimmed), "invalid prompt:")
 }
 
 func isClaudePolicyRefusalText(text string) bool {

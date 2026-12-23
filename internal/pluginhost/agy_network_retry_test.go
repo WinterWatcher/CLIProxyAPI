@@ -15,6 +15,17 @@ func TestNormalizePluginTransientNetworkError(t *testing.T) {
 		t.Fatalf("expected retryable 502 error, got %T (%v)", got, got)
 	}
 
+	invalidPrompt := errors.New(`invalid prompt: prompt[1]: image: invalid image/png payload: image header format "image/jpeg" does not match image/png`)
+	gotFault := normalizePluginTransientNetworkError(invalidPrompt)
+	var faultSC interface{ StatusCode() int }
+	var reqScoped interface{ IsRequestScoped() bool }
+	if !errors.As(gotFault, &faultSC) || faultSC.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for invalid prompt error, got %T (%v)", gotFault, gotFault)
+	}
+	if !errors.As(gotFault, &reqScoped) || !reqScoped.IsRequestScoped() {
+		t.Fatalf("expected request-scoped error for invalid prompt, got %T (%v)", gotFault, gotFault)
+	}
+
 	normal := errors.New("invalid request parameter")
 	if gotNormal := normalizePluginTransientNetworkError(normal); gotNormal != normal {
 		t.Fatalf("expected unrelated error untouched, got %v", gotNormal)

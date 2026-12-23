@@ -867,7 +867,12 @@ func (a *executorAdapter) prepareExecutorCall(ctx context.Context, req coreexecu
 		}
 	}
 	if doc.Len() > 0 {
-		nativeReq.Payload = doc.Bytes()
+		nativeReq.Payload = normalizePayloadImageMIMEs(doc.Bytes())
+	} else if len(nativeReq.Payload) > 0 {
+		nativeReq.Payload = normalizePayloadImageMIMEs(nativeReq.Payload)
+	}
+	if len(nativeOpts.OriginalRequest) > 0 {
+		nativeOpts.OriginalRequest = normalizePayloadImageMIMEs(nativeOpts.OriginalRequest)
 	}
 	nativeReq.Format = outputFormat
 	nativeOpts.SourceFormat = inputFormat

@@ -3,6 +3,8 @@ package pluginhost
 import (
 	"net/http"
 	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 )
 
 const agyTransientNetworkIssuePhrase = "there was a network issue connecting to the server"
@@ -23,6 +25,29 @@ func (e *pluginRetryableStatusError) StatusCode() int {
 		return http.StatusBadGateway
 	}
 	return e.code
+}
+
+// pluginRequestFaultError surfaces deterministic client prompt rejections (such as
+// "invalid prompt: ...") as request-scoped HTTP 400 errors so auth/conductor neither
+// rotates credentials nor penalizes account priority.
+type pluginRequestFaultError struct {
+	code int
+	msg  string
+}
+
+func (e *pluginRequestFaultError) Error() string {
+	return e.msg
+}
+
+func (e *pluginRequestFaultError) StatusCode() int {
+	if e == nil || e.code <= 0 {
+		return http.StatusBadRequest
+	}
+	return e.code
+}
+
+func (e *pluginRequestFaultError) IsRequestScoped() bool {
+	return true
 }
 
 func isAgyTransientNetworkIssueText(s string) bool {
@@ -46,6 +71,15 @@ func normalizePluginTransientNetworkError(err error) error {
 	}
 	if _, ok := err.(*pluginRetryableStatusError); ok {
 		return err
+	}
+	if _, ok := err.(*pluginRequestFaultError); ok {
+		return err
+	}
+	if clienterror.IsInvalidPromptError(err) {
+		return &pluginRequestFaultError{
+			code: http.StatusBadRequest,
+			msg:  err.Error(),
+		}
 	}
 	if isAgyTransientNetworkIssueText(err.Error()) {
 		return &pluginRetryableStatusError{
